@@ -72,8 +72,8 @@ export default function ScreeningExplanationScreen() {
   const activeAssessment = historicalData || null;
 
   const isAssessed = activeAssessment
-    ? Boolean(activeAssessment.probability_percent > 0 || (activeAssessment.probability ?? 0) > 0)
-    : Boolean(screening.tierStatus !== 'Not Assessed' && screening.probabilityPercent > 0);
+    ? activeAssessment.risk_category !== 'unavailable' && (typeof activeAssessment.probability === 'number' || typeof activeAssessment.probability_percent === 'number')
+    : Boolean(screening.tierStatus !== 'Not Assessed' && (typeof screening.probability === 'number' || typeof screening.probabilityPercent === 'number'));
 
   const isAssessmentFemale = activeAssessment?.module
     ? activeAssessment.module === 'female_pcos' || activeAssessment.module === 'female'
@@ -207,7 +207,7 @@ export default function ScreeningExplanationScreen() {
             Complete your initial screening to view personalized clinical factors and understand how each feature influences your assessment.
           </Text>
           <Pressable
-            onPress={() => router.push(isAssessmentFemale ? '/female-review' : '/male-review')}
+            onPress={() => router.push(isAssessmentFemale ? '/female-basic-info' : '/male-basic-info')}
             style={{ backgroundColor: themeAccent, paddingVertical: 14, paddingHorizontal: 24, borderRadius: 25 }}
           >
             <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>Start Screening Assessment →</Text>

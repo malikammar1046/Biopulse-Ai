@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import { useClinicalPdf } from '../../hooks/useClinicalPdf';
+import React, { useMemo } from 'react';
 import {
   View,
   Text,
@@ -44,13 +45,14 @@ export default function ClinicalSummaryScreen() {
   const isTablet = width >= 768;
 
   const { pathway } = useAuth();
+  const { exporting, exportError, exportPdf } = useClinicalPdf();
   const isFemale = pathway !== 'male_hypogonadism' && pathway !== 'male';
 
-  const { screening } = useHealthStore();
+  const { screening, verifiedLabs } = useHealthStore();
 
-  const [isExporting, setIsExporting] = useState(false);
+  const visibleLabs = verifiedLabs.filter(lab => lab.userVerified === true).slice(0, 3);
 
-  const isAssessed = screening.tierStatus !== 'Not Assessed' && screening.probabilityPercent > 0;
+  const isAssessed = screening.tierStatus !== 'Not Assessed' && typeof screening.probability === 'number' && Number.isFinite(screening.probability);
   const probPercent = screening.probabilityPercent;
   const riskTitle = isAssessed ? (screening.riskBand || (isFemale ? 'Higher Risk' : 'Intermediate Risk')) : 'Not Assessed';
   const screeningDate = isAssessed
@@ -68,34 +70,15 @@ export default function ClinicalSummaryScreen() {
           direction: pf.direction,
           isIncrease: pf.direction === 'increases_risk',
           icon: (pf.iconName || getFeatureIconName(pf.feature_key)) as any,
-          label: pf.direction === 'increases_risk' ? 'Increased risk' : 'Favorable factor',
+          label: pf.direction === 'increases_risk' ? 'Increased risk' : pf.direction === 'decreases_risk' ? 'Favorable factor' : 'Neutral factor',
         };
       });
     }
     return [];
   }, [screening.topFactors]);
 
-  const handleShare = async () => {
-    try {
-      await Share.share({
-        message: `BioPulse Clinical Summary - Patient Screening Risk: ${isAssessed ? `${probPercent}%` : 'Not Assessed'} (${riskTitle}). Generated on ${screeningDate}.`,
-        title: 'BioPulse Clinical Health Summary',
-      });
-    } catch (e) {
-      // ignore
-    }
-  };
-
-  const handleExportPDF = () => {
-    setIsExporting(true);
-    setTimeout(() => {
-      setIsExporting(false);
-      Alert.alert(
-        'Export Successful',
-        `Clinical Dossier (BioPulse_Clinical_Summary_${screeningDate.replace(/\s+/g, '_')}.pdf) generated successfully. Ready to print or share with your physician.`
-      );
-    }, 500);
-  };
+  const handleShare = () => exportPdf('share');
+  const handleExportPDF = () => exportPdf('download');
 
   return (
     <View style={styles.root}>
@@ -119,6 +102,7 @@ export default function ClinicalSummaryScreen() {
         </View>
 
         <Pressable
+          disabled={exporting}
           onPress={handleShare}
           style={styles.shareBtn}
           hitSlop={8}
@@ -245,33 +229,15 @@ export default function ClinicalSummaryScreen() {
           </View>
 
           <View style={styles.labsCard}>
-            <View style={styles.labRow}>
-              <Text style={styles.labName}>FSH</Text>
-              <Text style={styles.labVal}>6.2 mIU/mL</Text>
-              <View style={styles.labBadgeNormal}>
-                <Text style={styles.labBadgeNormalText}>Normal</Text>
+            {visibleLabs.length === 0 ? <Text style={styles.labVal}>No verified lab results available.</Text> : visibleLabs.map(lab => (
+              <View key={lab.id} style={styles.labRow}>
+                <Text style={styles.labName}>{lab.testName}</Text>
+                <Text style={styles.labVal}>{lab.value} {lab.unit}</Text>
+                <View style={lab.status === 'Normal' ? styles.labBadgeNormal : styles.labBadgeWarning}>
+                  <Text style={lab.status === 'Normal' ? styles.labBadgeNormalText : styles.labBadgeWarningText}>{lab.status}</Text>
+                </View>
               </View>
-            </View>
-
-            <View style={styles.divider} />
-
-            <View style={styles.labRow}>
-              <Text style={styles.labName}>LH</Text>
-              <Text style={styles.labVal}>8.1 mIU/mL</Text>
-              <View style={styles.labBadgeNormal}>
-                <Text style={styles.labBadgeNormalText}>Normal</Text>
-              </View>
-            </View>
-
-            <View style={styles.divider} />
-
-            <View style={styles.labRow}>
-              <Text style={styles.labName}>AMH</Text>
-              <Text style={styles.labVal}>4.3 ng/mL</Text>
-              <View style={styles.labBadgeWarning}>
-                <Text style={styles.labBadgeWarningText}>Slightly High</Text>
-              </View>
-            </View>
+            ))}
           </View>
         </View>
 
@@ -305,15 +271,20 @@ export default function ClinicalSummaryScreen() {
         </View>
       </ScrollView>
 
+      {!!exportError && <Text accessibilityRole="alert" style={{ color: '#B91C1C', padding: 16 }}>{exportError}</Text>}
       {/* Bottom Export PDF CTA */}
       <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Export PDF"
+          accessibilityState={{ busy: exporting, disabled: exporting }}
+          disabled={exporting}
           onPress={handleExportPDF}
           style={({ pressed }) => [styles.exportBtn, pressed && styles.btnPressed]}
         >
           <Ionicons name="document-text-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
           <Text style={styles.exportBtnText}>
-            {isExporting ? 'Generating PDF...' : 'Export PDF'}
+            {exporting ? 'Preparing PDF…' : 'Export PDF'}
           </Text>
         </Pressable>
       </View>
@@ -479,6 +450,8 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   factorLeft: {
+    flex: 1,
+    marginRight: 8,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -492,6 +465,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   factorName: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: '700',
     color: '#0F172A',

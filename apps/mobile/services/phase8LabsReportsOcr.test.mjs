@@ -1,3 +1,4 @@
+import { ocrHarness, nodes } from './testHarness.mjs';
 /**
  * BioPulse Mobile — Phase 8: Labs + Reports + OCR Integration Test Suite
  *
@@ -290,12 +291,14 @@ test('Phase 8: Screen 22 (ocr-verify.tsx) implements human review, editable valu
     'ocr-verify.tsx must provide 4 test category accordions'
   );
 
-  // Verify value editing inputs
-  assert.ok(
-    verifyContent.includes('TextInput') &&
-    verifyContent.includes('pencil-outline'),
-    'ocr-verify.tsx must allow user to edit values before confirming'
-  );
+  // Exercise the actual input handler; icon names do not prove editability.
+  const h = ocrHarness();
+  const before = h.render(h.Screen);
+  const valueInput = nodes(before, node => node.type === 'TextInput' && node.props.value === '6')[0];
+  assert.ok(valueInput, 'An extracted value must have an editable input');
+  valueInput.props.onChangeText('7.5');
+  const after = h.render(h.Screen);
+  assert.ok(nodes(after, node => node.type === 'TextInput' && node.props.value === '7.5').length);
 
   // Verify confirmation saves to healthStore and database
   assert.ok(

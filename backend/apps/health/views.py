@@ -15,6 +15,7 @@ from pathlib import Path
 from django.conf import settings
 from django.http import HttpResponse
 from rest_framework import status
+from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -235,6 +236,13 @@ class OnboardingValidationView(ProfileValidationView):
     pass
 
 
+class PdfDownloadNegotiation(DefaultContentNegotiation):
+    def select_renderer(self, request, renderers, format_suffix=None):
+        # Successful responses are binary HttpResponses; DRF renderers are used
+        # only for structured errors. Accept: application/pdf must reach get().
+        return renderers[0], renderers[0].media_type
+
+
 class HealthSummaryPdfExportView(APIView):
     """
     GET /api/v1/health/summary/pdf/
@@ -243,6 +251,7 @@ class HealthSummaryPdfExportView(APIView):
     for the authenticated user.
     Enforces strict user scoping using verified JWT (request.user.id).
     """
+    content_negotiation_class = PdfDownloadNegotiation
     authentication_classes = [SupabaseAuthentication]
     permission_classes = [IsAuthenticated]
 
@@ -255,6 +264,8 @@ class HealthSummaryPdfExportView(APIView):
             response = HttpResponse(pdf_bytes, content_type="application/pdf")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
             response["Access-Control-Expose-Headers"] = "Content-Disposition"
+            response["Cache-Control"] = "no-store, private"
+            response["X-Content-Type-Options"] = "nosniff"
             return response
         except Exception as exc:
             logger.error("Failed to generate health summary PDF for user %s: %s", patient_uuid[:8] + "***", exc, exc_info=True)

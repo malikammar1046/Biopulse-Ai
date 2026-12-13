@@ -25,3 +25,7 @@ node_modules/**
 *.txt
 *.md
 
+
+# Local bundle verification output
+**/.audit-bundle/**
+.audit-bundle

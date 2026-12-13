@@ -299,7 +299,7 @@ CREATE TABLE IF NOT EXISTS public.report_results (
   reference_low NUMERIC NULL,
   reference_high NUMERIC NULL,
   status TEXT NOT NULL CHECK (status IN ('within_range', 'outside_range', 'needs_review', 'insufficient_info')),
-  ocr_confidence NUMERIC DEFAULT 0.95,
+  ocr_confidence NUMERIC NULL,
   user_verified BOOLEAN DEFAULT false,
   explanation TEXT DEFAULT '',
   created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL

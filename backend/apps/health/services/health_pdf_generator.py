@@ -19,6 +19,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+from html import escape
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -113,7 +114,12 @@ class HealthSummaryPDFGenerator:
     def __init__(self, data: Dict[str, Any]) -> None:
         if not REPORTLAB_AVAILABLE:
             raise RuntimeError("ReportLab is required for PDF generation. Install reportlab.")
-        self.data = data
+        def safe(value):
+            if isinstance(value, str): return escape(value, quote=False)
+            if isinstance(value, list): return [safe(item) for item in value]
+            if isinstance(value, dict): return {key: safe(item) for key, item in value.items()}
+            return value
+        self.data = safe(data)
         self.styles = getSampleStyleSheet()
         self._init_custom_styles()
 
@@ -348,7 +354,7 @@ class HealthSummaryPDFGenerator:
         cycle_info = "Not applicable"
         if "female" in str(p.get("pathway", "")).lower() or gender == "Female":
             reg = (p.get("period_regularity") or "").replace("_", " ").title()
-            c_len = p.get("cycle_length") or "28"
+            c_len = p.get("cycle_length") or "Not provided"
             cycle_info = f"{c_len} days ({reg})" if reg else f"{c_len} days"
 
         conditions = ", ".join(p.get("conditions", [])) if p.get("conditions") else "None recorded"
@@ -532,9 +538,9 @@ class HealthSummaryPDFGenerator:
             val_str = str(round(val, 2)) if isinstance(val, float) else str(val) if val is not None else "Recorded"
 
             direction = str(exp.get("direction", "")).lower()
-            if "increase" in direction:
+            if "increase" in direction or direction in ("higher", "positive"):
                 dir_label = "<font color='#BE123C'>Increases Risk (+)</font>"
-            elif "decrease" in direction:
+            elif "decrease" in direction or direction in ("lower", "negative"):
                 dir_label = "<font color='#047857'>Lowers Risk (-)</font>"
             else:
                 dir_label = "Neutral"
@@ -550,7 +556,7 @@ class HealthSummaryPDFGenerator:
                 ]
             )
 
-        t = Table(table_rows, colWidths=[120, 75, 95, 232])
+        t = Table(table_rows, colWidths=[120, 75, 95, 232], repeatRows=1)
         t.setStyle(
             TableStyle(
                 [
@@ -773,10 +779,11 @@ class HealthSummaryPDFGenerator:
                 elif ref_high is not None:
                     ref_str = f"≤ {ref_high}"
                 else:
-                    ref_str = "Stated by Lab"
+                    ref_str = lab.get("reference_range") or "Not provided"
 
-                stat = str(lab.get("status") or "normal").lower()
-                stat_color = "#E11D48" if stat in ("critical", "high") else "#0284C7" if stat == "low" else "#059669"
+                stat = str(lab.get("status") or "insufficient_info").lower()
+                stat_label = {"within_range": "Within range", "outside_range": "Outside range", "insufficient_info": "Needs review"}.get(stat, stat.replace("_", " ").title())
+                stat_color = "#E11D48" if stat in ("critical", "high", "outside_range") else "#0284C7" if stat == "low" else "#059669" if stat in ("normal", "within_range") else "#64748B"
                 dt = str(lab.get("report_date") or "Recent").split("T")[0]
 
                 table_rows.append(
@@ -785,12 +792,12 @@ class HealthSummaryPDFGenerator:
                         Paragraph(f"<b>{val_str}</b>", self.styles["TableCell"]),
                         Paragraph(unit, self.styles["TableCell"]),
                         Paragraph(ref_str, self.styles["TableCell"]),
-                        Paragraph(f"<b><font color='{stat_color}'>{stat.upper()}</font></b>", self.styles["TableCell"]),
+                        Paragraph(f"<b><font color='{stat_color}'>{stat_label}</font></b>", self.styles["TableCell"]),
                         Paragraph(dt, self.styles["TableCell"]),
                     ]
                 )
 
-            t = Table(table_rows, colWidths=[130, 65, 55, 105, 87, 80])
+            t = Table(table_rows, colWidths=[130, 65, 55, 105, 87, 80], repeatRows=1)
             t.setStyle(
                 TableStyle(
                     [
@@ -984,7 +991,7 @@ class HealthSummaryPDFGenerator:
             f"Patient record active since {profile_created}. Over the monitoring period, {symptoms_count} symptom "
             f"entries have been recorded, alongside {labs_count} verified laboratory biomarker evaluations. "
             f"Current active medication regimen includes {meds_count} items with {appts_count} documented clinical appointments. "
-            "Biometric and longitudinal trend tracking remains consistent with continuous health record maintenance."
+            "These counts describe recorded entries and do not establish a health trend."
         )
 
         prog_data = [
@@ -1008,7 +1015,7 @@ class HealthSummaryPDFGenerator:
             ],
         ]
 
-        t = Table(prog_data, colWidths=[110, 150, 110, 152])
+        t = Table(prog_data, colWidths=[110, 150, 110, 152], splitByRow=0)
         t.setStyle(
             TableStyle(
                 [
@@ -1141,13 +1148,16 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
                         pass
         except Exception as exc:
             logger.warning("Could not fetch profile for user %s: %s", patient_uuid[:8] + "***", exc)
+            raise RuntimeError("Unable to retrieve profile for PDF export.") from exc
 
     # 2. Latest Screening Assessment & Explanations
     assessment_data: Dict[str, Any] = {"has_assessment": False}
     try:
         from apps.intelligence.services.assessment_repository import assessment_repository
         active_assessment = None
-        for mod in ["female_pcos", "male_hypogonadism"]:
+        normalized = str(pathway or profile_data.get("gender") or "").lower()
+        canonical_module = "female_pcos" if normalized in ("female", "female_pcos") else "male_hypogonadism" if normalized in ("male", "male_hypogonadism") else None
+        for mod in ([canonical_module] if canonical_module else []):
             try:
                 act = assessment_repository.get_active_assessment(patient_uuid, module=mod, auth_token=auth_token)
                 if act and act.get("has_assessment") is not False:
@@ -1156,12 +1166,14 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
             except Exception:
                 pass
 
-        if not active_assessment and client:
+        if not active_assessment and client and canonical_module:
             try:
                 res_ass = (
                     client.table("screening_assessments")
                     .select("*")
                     .eq("user_id", patient_uuid)
+                    .eq("module", canonical_module)
+                    .eq("is_active", True)
                     .order("created_at", desc=True)
                     .limit(1)
                     .execute()
@@ -1169,8 +1181,8 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
                 rows_ass = getattr(res_ass, "data", None) or []
                 if rows_ass:
                     active_assessment = rows_ass[0]
-            except Exception:
-                pass
+            except Exception as exc:
+                raise RuntimeError("Unable to retrieve screening for PDF export.") from exc
 
         if active_assessment:
             prob = active_assessment.get("probability_percent")
@@ -1185,10 +1197,12 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
             if isinstance(raw_exps, list):
                 for item in raw_exps:
                     if isinstance(item, dict):
+                        if item.get("is_provided") is False:
+                            continue
                         explanations_list.append(
                             {
                                 "feature_name": item.get("feature_name") or item.get("human_label") or item.get("name") or "Indicator",
-                                "value": item.get("value") or item.get("patient_value") or item.get("observed_value"),
+                                "value": item.get("patient_value") if item.get("patient_value") is not None else item.get("value", item.get("observed_value")),
                                 "direction": item.get("direction") or item.get("impact") or "neutral",
                                 "description": item.get("description") or item.get("patient_explanation") or item.get("clinical_meaning") or "",
                             }
@@ -1209,6 +1223,7 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
                 pathway = active_assessment.get("module")
     except Exception as exc:
         logger.warning("Could not assemble assessment for user %s: %s", patient_uuid[:8] + "***", exc)
+        raise RuntimeError("Unable to retrieve screening for PDF export.") from exc
 
     # 3. Symptoms History
     symptoms_data: List[Dict[str, Any]] = []
@@ -1225,6 +1240,7 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
             symptoms_data = getattr(res_sym, "data", None) or []
         except Exception as exc:
             logger.warning("Could not fetch symptoms for user %s: %s", patient_uuid[:8] + "***", exc)
+            raise RuntimeError("Unable to retrieve symptoms for PDF export.") from exc
 
     # 4. Body Measurements & Vitals
     measurements_data: List[Dict[str, Any]] = []
@@ -1259,6 +1275,7 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
                 )
         except Exception as exc:
             logger.warning("Could not fetch metric observations for user %s: %s", patient_uuid[:8] + "***", exc)
+            raise RuntimeError("Unable to retrieve metric observations for PDF export.") from exc
 
     # 5. Laboratory Results & Medical Reports
     lab_results_data: List[Dict[str, Any]] = []
@@ -1275,19 +1292,22 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
                 .execute()
             )
             medical_reports_data = getattr(res_rep, "data", None) or []
-            rep_ids = [r["id"] for r in medical_reports_data if r.get("id")]
+            rep_ids = [r["id"] for r in medical_reports_data if r.get("id") and r.get("status") == "verified"]
             if rep_ids:
                 res_res = (
                     client.table("report_results")
-                    .select("id, report_id, test_name, result_numeric, result_value, unit, reference_low, reference_high, reference_range, status, user_verified, report_date, created_at")
+                    .select("id, report_id, test_name, result_numeric, result_value, unit, reference_low, reference_high, reference_range, status, user_verified, created_at")
                     .in_("report_id", rep_ids)
+                    .eq("user_verified", True)
                     .order("created_at", desc=True)
                     .limit(25)
                     .execute()
                 )
-                lab_results_data = getattr(res_res, "data", None) or []
+                report_dates = {r["id"]: r.get("report_date") for r in medical_reports_data}
+                lab_results_data = [{**row, "report_date": report_dates.get(row.get("report_id"))} for row in (getattr(res_res, "data", None) or []) if row.get("user_verified") is True]
         except Exception as exc:
             logger.warning("Could not fetch labs/reports for user %s: %s", patient_uuid[:8] + "***", exc)
+            raise RuntimeError("Unable to retrieve labs/reports for PDF export.") from exc
 
     # 6. Medications
     medications_data: List[Dict[str, Any]] = []
@@ -1315,6 +1335,7 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
                 )
         except Exception as exc:
             logger.warning("Could not fetch medications for user %s: %s", patient_uuid[:8] + "***", exc)
+            raise RuntimeError("Unable to retrieve medications for PDF export.") from exc
 
     if not medications_data and profile_data.get("medications"):
         for m in profile_data["medications"]:
@@ -1361,8 +1382,10 @@ def assemble_user_health_pdf_data(patient_uuid: str, auth_token: str | None = No
                 )
         except Exception as exc:
             logger.warning("Could not fetch appointments for user %s: %s", patient_uuid[:8] + "***", exc)
+            raise RuntimeError("Unable to retrieve appointments for PDF export.") from exc
 
     return {
+        "data_source_available": client is not None,
         "patient_name": full_name or "Authorized Patient",
         "pathway": pathway or "General Health",
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
@@ -1385,6 +1408,8 @@ def generate_user_health_pdf(patient_uuid: str, auth_token: str | None = None) -
     if not REPORTLAB_AVAILABLE:
         raise RuntimeError("The 'reportlab' package is required to generate health summary PDFs.")
     data = assemble_user_health_pdf_data(patient_uuid, auth_token=auth_token)
+    if data.get("data_source_available") is False:
+        raise RuntimeError("Health records are currently unavailable. Please retry the export.")
     generator = HealthSummaryPDFGenerator(data)
     pdf_bytes = generator.generate()
     date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")

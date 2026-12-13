@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -20,6 +20,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { BioPulseColors } from '../../constants/Colors';
 import { BioPulseBackground } from '../../components/common/BioPulseBackground';
 import { useHealthStore } from '../../store';
+import { useAuth } from '../../features/authentication';
+import { nutritionService } from '../../services/nutritionService';
+import { localDate } from '../../services/adherenceService';
+import { mobileSupabaseAuth } from '../../lib/supabase';
 import { SaladBowlIllustration } from '../../components/ui/StateIllustrations';
 
 const NUTRITION_BOWL = require('../../assets/nutrition_healthy_bowl.jpg');
@@ -48,6 +52,9 @@ const NUTRITION_BOWL = require('../../assets/nutrition_healthy_bowl.jpg');
  */
 export default function NutritionScreen() {
   const router = useRouter();
+  const { user } = useAuth();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const saving = useRef(false);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isTablet = width >= 768;
@@ -72,6 +79,8 @@ export default function NutritionScreen() {
   const [mealType, setMealType] = useState<'Breakfast' | 'Lunch' | 'Dinner' | 'Snacks'>('Lunch');
   const [isSaving, setIsSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  useEffect(() => { if (!modalVisible) setEditingId(null); }, [modalVisible]);
+  useEffect(() => { setModalVisible(false); setMealName(''); setMealPortion(''); setMealKcal(''); setMealProtein(''); setMealCarbs(''); setMealFats(''); }, [user?.id]);
 
   const isToday = useMemo(() => {
     const today = new Date();
@@ -112,29 +121,43 @@ export default function NutritionScreen() {
   const fatsTarget = nutrition.fatsTarget || 70;
 
   const handleAddSubmit = useCallback(async () => {
+    if (saving.current || !user?.id || !user.accessToken) return;
     if (!mealName.trim() || !mealKcal.trim()) {
       Alert.alert('Required', 'Please enter meal title and estimated calories.');
       return;
     }
 
-    const kcalNum = parseInt(mealKcal, 10) || 350;
-    const proteinNum = parseInt(mealProtein, 10) || Math.round((kcalNum * 0.2) / 4);
+    const kcalNum = Number(mealKcal);
+    const proteinNum = mealProtein.trim() ? Number(mealProtein) : undefined;
+    if ([mealCarbs, mealFats].some(v => v.trim() && (!Number.isFinite(Number(v)) || Number(v) < 0))) { Alert.alert('Invalid values', 'Enter non-negative actual nutrient values.'); return; }
+    if (!Number.isFinite(kcalNum) || kcalNum < 0 || (proteinNum != null && (!Number.isFinite(proteinNum) || proteinNum < 0))) { Alert.alert('Invalid values', 'Enter non-negative actual nutrient values.'); return; }
 
     setIsSaving(true);
+    saving.current = true;
     setSuccessMsg(null);
 
-    const success = await addMeal({
-      mealType: mealType.toLowerCase() as any,
+    const success = editingId ? (await nutritionService.updateFoodLog(editingId, user.accessToken, {
+      mealType: mealType === 'Snacks' ? 'snack' : mealType.toLowerCase() as any, foodName: mealName.trim(), portionDescription: mealPortion.trim(), calories: kcalNum, proteinG: proteinNum,
+      carbsG: mealCarbs.trim() ? Number(mealCarbs) : undefined, fatG: mealFats.trim() ? Number(mealFats) : undefined,
+    })).data : await addMeal({
+      mealType: mealType === 'Snacks' ? 'snack' : mealType.toLowerCase() as any,
       name: mealName.trim(),
       description: mealPortion.trim() || mealName.trim(),
       calories: kcalNum,
-      proteinGrams: proteinNum,
+      proteinGrams: proteinNum ?? null,
+      carbsGrams: mealCarbs.trim() ? Number(mealCarbs) : undefined,
+      fatGrams: mealFats.trim() ? Number(mealFats) : undefined,
+      loggedAt: `${localDate(currentDate)}T12:00:00Z`,
       time: new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
     });
 
     setIsSaving(false);
+    saving.current = false;
+    if (mobileSupabaseAuth.getSession()?.user.id !== user.id) return;
 
     if (success) {
+      await loadNutritionData(localDate(currentDate));
+      setEditingId(null);
       setSuccessMsg(`Logged "${mealName.trim()}" (${kcalNum} kcal).`);
       setTimeout(() => setSuccessMsg(null), 4000);
       setMealName('');
@@ -147,7 +170,7 @@ export default function NutritionScreen() {
     } else {
       Alert.alert('Save Failed', 'Could not save meal log. Please try again.');
     }
-  }, [mealName, mealPortion, mealKcal, mealProtein, mealType, addMeal]);
+  }, [mealName, mealPortion, mealKcal, mealProtein, mealCarbs, mealFats, mealType, addMeal, editingId, user, currentDate, loadNutritionData]);
 
   const handleDeleteMeal = useCallback((mealId: string, mealTitle: string) => {
     Alert.alert(
@@ -378,14 +401,14 @@ export default function NutritionScreen() {
                         <Text style={styles.mealTagText}>{meal.mealType.toUpperCase()}</Text>
                       </View>
                       <Text style={styles.mealTimeText}>{meal.time}</Text>
-                      <Text style={styles.mealKcalText}>{meal.calories} kcal</Text>
+                      <Text style={styles.mealKcalText}>{meal.calories != null ? `${meal.calories} kcal` : 'Calories not recorded'}</Text>
                     </View>
 
                     <Text style={styles.mealTitle}>{meal.name}</Text>
                     <Text style={styles.mealDesc}>{meal.description}</Text>
 
                     <View style={styles.macroChipsRow}>
-                      <Text style={styles.macroChipText}>🌾 {meal.proteinGrams}g protein</Text>
+                      <Text style={styles.macroChipText}>{meal.proteinGrams != null ? `${meal.proteinGrams}g protein` : 'Protein not recorded'}</Text>
                     </View>
                   </View>
 
@@ -397,6 +420,9 @@ export default function NutritionScreen() {
                   >
                     <Ionicons name="trash-outline" size={16} color="#94A3B8" />
                   </Pressable>
+                  <Pressable accessibilityLabel={`Edit meal ${meal.name}`} accessibilityRole="button" hitSlop={8} onPress={() => {
+                    setEditingId(meal.id); setMealName(meal.name); setMealPortion(meal.description); setMealKcal(meal.calories != null ? String(meal.calories) : ''); setMealProtein(meal.proteinGrams != null ? String(meal.proteinGrams) : ''); setMealCarbs(meal.carbsGrams != null ? String(meal.carbsGrams) : ''); setMealFats(meal.fatGrams != null ? String(meal.fatGrams) : ''); setModalVisible(true);
+                  }}><Text>Edit</Text></Pressable>
                 </View>
               ))}
             </View>
@@ -439,7 +465,7 @@ export default function NutritionScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeaderRow}>
-              <Text style={styles.modalTitle}>Log a Meal</Text>
+              <Text style={styles.modalTitle}>{editingId ? 'Edit logged meal' : 'Log a Meal'}</Text>
               <Pressable onPress={() => setModalVisible(false)} hitSlop={10}>
                 <Ionicons name="close" size={22} color="#64748B" />
               </Pressable>
@@ -498,13 +524,16 @@ export default function NutritionScreen() {
               />
             </View>
 
+            <TextInput accessibilityLabel="Actual carbohydrates grams" style={styles.modalInput} placeholder="Carbohydrates (g, optional)" keyboardType="decimal-pad" value={mealCarbs} onChangeText={setMealCarbs} />
+            <TextInput accessibilityLabel="Actual fat grams" style={styles.modalInput} placeholder="Fat (g, optional)" keyboardType="decimal-pad" value={mealFats} onChangeText={setMealFats} />
+            <Text>Enter actual nutrients when known. Missing nutrients are not estimated.</Text>
             <Pressable
               onPress={handleAddSubmit}
               disabled={isSaving}
               style={[styles.modalSubmitBtn, isSaving && { opacity: 0.7 }]}
             >
               <Text style={styles.modalSubmitBtnText}>
-                {isSaving ? 'Saving to Cloud...' : 'Save Meal'}
+                {isSaving ? 'Saving...' : 'Save Meal'}
               </Text>
             </Pressable>
           </View>

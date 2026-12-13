@@ -7,6 +7,7 @@ import {
   ScrollView,
   TextInput,
   Modal,
+  Alert,
   useWindowDimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -41,18 +42,18 @@ export default function FemaleLifestyleScreen() {
 
   // Local state initialized with context/persisted values
   const [fastFood, setFastFood] = useState<FemaleLifestyleState['fastFoodIntake']>(
-    lifestyle.fastFoodIntake || 'occasionally'
+    lifestyle.fastFoodIntake || ''
   );
   const [exercise, setExercise] = useState<FemaleLifestyleState['exerciseFrequency']>(
-    lifestyle.exerciseFrequency || '1-2_days'
+    lifestyle.exerciseFrequency || ''
   );
-  const [sleep, setSleep] = useState<number>(lifestyle.sleepHours || 7);
+  const [sleep, setSleep] = useState<number>(lifestyle.sleepHours || 0);
   const [stress, setStress] = useState<FemaleLifestyleState['stressLevel']>(
-    lifestyle.stressLevel || 'moderate'
+    lifestyle.stressLevel || ''
   );
-  const [water, setWater] = useState<string>(lifestyle.waterIntake || '1.6 L');
-  const [smoking, setSmoking] = useState<string>(lifestyle.smokingStatus || 'No');
-  const [alcohol, setAlcohol] = useState<string>(lifestyle.alcoholIntake || 'Rarely');
+  const [water, setWater] = useState<string>(lifestyle.waterIntake || '');
+  const [smoking, setSmoking] = useState<string>(lifestyle.smokingStatus || '');
+  const [alcohol, setAlcohol] = useState<string>(lifestyle.alcoholIntake || '');
   const [notes, setNotes] = useState<string>(lifestyle.additionalNotes || '');
 
   // Interactive picker modal state
@@ -61,10 +62,18 @@ export default function FemaleLifestyleScreen() {
   const ALCOHOL_OPTIONS = ['None', 'Rarely', '1–2 / week', '3+ / week'];
 
   const [activePicker, setActivePicker] = useState<'water' | 'smoking' | 'alcohol' | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const bottomPad = Math.max(insets.bottom, 20);
 
   const handleContinue = useCallback(() => {
+    setValidationError(null);
+    if (!fastFood || !exercise || !sleep || !stress) {
+      const msg = 'Please select your fast food, exercise, sleep, and stress responses before continuing.';
+      setValidationError(msg);
+      Alert.alert('Complete lifestyle information', msg);
+      return;
+    }
     updateLifestyle({
       fastFoodIntake: fastFood,
       exerciseFrequency: exercise,
@@ -182,7 +191,7 @@ export default function FemaleLifestyleScreen() {
                 { val: 9, label: '> 8 hrs' },
               ].map((item) => {
                 const isSelected =
-                  (item.val === 5 && sleep < 6) ||
+                  (item.val === 5 && sleep > 0 && sleep < 6) ||
                   (item.val === 7 && sleep >= 6 && sleep <= 8) ||
                   (item.val === 9 && sleep > 8);
                 return (
@@ -240,7 +249,7 @@ export default function FemaleLifestyleScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Select daily water intake"
               >
-                <Text style={styles.dropdownText}>{water}</Text>
+                <Text style={styles.dropdownText}>{water || 'Not provided'}</Text>
                 <Ionicons name="chevron-down" size={13} color={BioPulseColors.textMuted} />
               </Pressable>
             </View>
@@ -257,7 +266,7 @@ export default function FemaleLifestyleScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Select smoking status"
               >
-                <Text style={styles.dropdownText}>{smoking}</Text>
+                <Text style={styles.dropdownText}>{smoking || 'Not provided'}</Text>
                 <Ionicons name="chevron-down" size={13} color={BioPulseColors.textMuted} />
               </Pressable>
             </View>
@@ -274,7 +283,7 @@ export default function FemaleLifestyleScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Select alcohol consumption"
               >
-                <Text style={styles.dropdownText}>{alcohol}</Text>
+                <Text style={styles.dropdownText}>{alcohol || 'Not provided'}</Text>
                 <Ionicons name="chevron-down" size={13} color={BioPulseColors.textMuted} />
               </Pressable>
             </View>
@@ -299,6 +308,11 @@ export default function FemaleLifestyleScreen() {
 
           {/* Continue CTA */}
           <View style={styles.ctaWrapper}>
+            {validationError && (
+              <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{validationError}</Text>
+              </View>
+            )}
             <BioPulseButton
               title="Continue"
               variant="female"

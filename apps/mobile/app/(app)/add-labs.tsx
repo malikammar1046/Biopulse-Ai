@@ -1,4 +1,5 @@
-import React, { useState, useCallback } from 'react';
+import { submitVerifiedLabWorkflow, LabCheckpoint } from '../../services/labWorkflowService';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -17,6 +18,12 @@ import { BioPulseBackground } from '../../components/common/BioPulseBackground';
 import { BioPulseButton } from '../../components/common/BioPulseButton';
 import { useAuth } from '../../features/authentication';
 import { useHealthStore, ClinicalLabRow } from '../../store';
+import { evaluateResultStatus, mapDbStatusToUiLabel } from '../../services/reportService';
+import {
+  mapVerifiedLabsToTier2Inputs,
+  submitTier2AssessmentWithStatus,
+  resolveAssessmentPathway,
+} from '../../services/assessmentService';
 
 interface LabField {
   key: string;
@@ -53,6 +60,8 @@ interface LabCategorySection {
  */
 export default function AddClinicalLabsScreen() {
   const router = useRouter();
+  const checkpoint = useRef<LabCheckpoint>({});
+  const submitting = useRef(false);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isTablet = width >= 768;
@@ -61,26 +70,40 @@ export default function AddClinicalLabsScreen() {
   const isFemale = pathway !== 'male_hypogonadism' && pathway !== 'male';
   const themeAccent = isFemale ? '#F43F7D' : '#0284C7';
 
-  const { verifiedLabs, confirmVerifiedLabs } = useHealthStore();
+  const { verifiedLabs, confirmVerifiedLabs, refreshAssessment } = useHealthStore();
 
   const [activeMode, setActiveMode] = useState<'manual' | 'upload'>('manual');
   const [expandedSection, setExpandedSection] = useState<string | null>('hormones');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // Categories matching Screenshot 20
-  const sections: LabCategorySection[] = [
-    {
-      id: 'hormones',
-      title: 'Hormone Tests',
-      subtitle: 'FSH, LH, AMH, Prolactin, TSH, Progesterone',
-      icon: 'water-outline',
-      fields: [
+  // Import clinical evaluator
+  const hormoneFields: LabField[] = isFemale
+    ? [
         { key: 'fsh', name: 'FSH', unit: 'mIU/mL', refRange: '3.5 – 12.5' },
         { key: 'lh', name: 'LH', unit: 'mIU/mL', refRange: '2.4 – 12.6' },
         { key: 'amh', name: 'AMH', unit: 'ng/mL', refRange: '1.0 – 10.0' },
         { key: 'prolactin', name: 'Prolactin', unit: 'ng/mL', refRange: '4.8 – 23.3' },
         { key: 'tsh', name: 'TSH', unit: 'μIU/mL', refRange: '0.4 – 4.0' },
         { key: 'progesterone', name: 'Progesterone', unit: 'ng/mL', refRange: '0.2 – 1.4' },
-      ],
+      ]
+    : [
+        { key: 'testosterone_total', name: 'Total Testosterone', unit: 'ng/dL', refRange: '300 – 1000' },
+        { key: 'testosterone_free', name: 'Free Testosterone', unit: 'pg/mL', refRange: '9.0 – 30.0' },
+        { key: 'shbg', name: 'SHBG', unit: 'nmol/L', refRange: '10 – 57' },
+        { key: 'lh', name: 'LH', unit: 'mIU/mL', refRange: '1.7 – 8.6' },
+        { key: 'fsh', name: 'FSH', unit: 'mIU/mL', refRange: '1.5 – 12.4' },
+        { key: 'prolactin', name: 'Prolactin', unit: 'ng/mL', refRange: '2.0 – 18.0' },
+        { key: 'psa', name: 'PSA', unit: 'ng/mL', refRange: '< 4.0' },
+      ];
+
+  const sections: LabCategorySection[] = [
+    {
+      id: 'hormones',
+      title: isFemale ? 'Female Hormone Tests' : 'Male Androgen & Vitality Tests',
+      subtitle: isFemale ? 'FSH, LH, AMH, Prolactin, TSH, Progesterone' : 'Total/Free Testosterone, SHBG, LH, FSH, PSA',
+      icon: 'water-outline',
+      fields: hormoneFields,
     },
     {
       id: 'metabolic',
@@ -110,7 +133,7 @@ export default function AddClinicalLabsScreen() {
       subtitle: 'Hemoglobin (Hb)',
       icon: 'fitness-outline',
       fields: [
-        { key: 'hb', name: 'Hemoglobin (Hb)', unit: 'g/dL', refRange: '12.0 – 15.5' },
+        { key: 'hb', name: 'Hemoglobin (Hb)', unit: 'g/dL', refRange: isFemale ? '12.0 – 15.5' : '13.5 – 17.5' },
       ],
     },
     {
@@ -139,15 +162,10 @@ export default function AddClinicalLabsScreen() {
   // Initial values populated strictly from existing verified labs in store
   const [labValues, setLabValues] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
-    verifiedLabs.forEach((v) => {
-      const lower = v.testName.toLowerCase();
-      if (lower.includes('fsh')) init.fsh = v.value;
-      if (lower.includes('lh') && !lower.includes('fsh')) init.lh = v.value;
-      if (lower.includes('amh')) init.amh = v.value;
-      if (lower.includes('prolactin')) init.prolactin = v.value;
-      if (lower.includes('tsh')) init.tsh = v.value;
-      if (lower.includes('progesterone')) init.progesterone = v.value;
-    });
+    sections.forEach(section => section.fields.forEach(field => {
+      const match = verifiedLabs.find(lab => lab.userVerified === true && lab.testName.toLowerCase() === field.name.toLowerCase() && lab.unit === field.unit);
+      if (match) init[field.key] = match.value;
+    }));
     return init;
   });
 
@@ -160,29 +178,51 @@ export default function AddClinicalLabsScreen() {
   };
 
   const handleContinue = useCallback(async () => {
+    if (submitting.current) return;
+    setSubmitError(null);
     const rows: ClinicalLabRow[] = [];
     sections.forEach((sec) => {
       sec.fields.forEach((field) => {
         const val = labValues[field.key];
         if (val && val.trim().length > 0) {
+          const evalStatus = evaluateResultStatus(val.trim(), field.refRange);
+          const displayStatus = mapDbStatusToUiLabel(evalStatus, val.trim(), field.refRange);
+
           rows.push({
             id: `manual-lab-${field.key}-${Date.now()}`,
             testName: field.name,
-            category: sec.title.includes('Hormone') ? 'Hormones' : sec.title.includes('Metabolic') ? 'Metabolic' : 'Other',
+            category: sec.title.includes('Hormone') || sec.title.includes('Androgen') ? 'Hormones' : sec.title.includes('Metabolic') ? 'Metabolic' : 'Other',
             value: val.trim(),
             unit: field.unit,
             referenceRange: field.refRange,
-            status: 'Normal',
+            status: displayStatus,
+            source: 'manual',
+            userVerified: true,
           });
         }
       });
     });
 
-    if (rows.length > 0) {
-      await confirmVerifiedLabs(rows);
+    if (rows.length === 0) {
+      setSubmitError('Enter at least one laboratory result before continuing.');
+      return;
     }
-    router.push('/(app)/tier-progress');
-  }, [sections, labValues, confirmVerifiedLabs, router]);
+
+    const module = resolveAssessmentPathway(pathway);
+    if (!module) {
+      setSubmitError('Complete your health profile pathway before submitting clinical labs.');
+      return;
+    }
+
+    submitting.current = true;
+    setIsSubmitting(true);
+    try {
+      const result = await submitVerifiedLabWorkflow({ rows, module, checkpoint: checkpoint.current, persist: confirmVerifiedLabs, refresh: refreshAssessment });
+      if (result.assessed) router.push({ pathname: '/(app)/tier-progress', params: result.message ? { notice: result.message } : {} });
+      else setSubmitError(result.message);
+    } finally { submitting.current = false; setIsSubmitting(false); }
+
+  }, [sections, labValues, confirmVerifiedLabs, refreshAssessment, router, pathway, isSubmitting]);
 
   const topPad = Math.max(insets.top, 12);
   const bottomPad = Math.max(insets.bottom, 20);
@@ -334,9 +374,12 @@ export default function AddClinicalLabsScreen() {
 
           {/* Primary Action Button */}
           <View style={styles.ctaWrapper}>
+            {submitError ? <Text style={styles.errorText}>{submitError}</Text> : null}
             <BioPulseButton
               title="Continue"
               onPress={handleContinue}
+              loading={isSubmitting}
+              disabled={isSubmitting}
               style={[styles.continueButton, { backgroundColor: themeAccent }]}
             />
           </View>
@@ -528,6 +571,12 @@ const styles = StyleSheet.create({
   },
   ctaWrapper: {
     marginTop: 8,
+    marginBottom: 10,
+  },
+  errorText: {
+    color: '#B91C1C',
+    fontSize: 13,
+    lineHeight: 18,
     marginBottom: 10,
   },
   continueButton: {

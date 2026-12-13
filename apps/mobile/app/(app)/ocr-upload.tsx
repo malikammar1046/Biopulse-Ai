@@ -62,7 +62,7 @@ export default function OcrUploadScreen() {
     'Preparing summary',
   ];
 
-  const handleStartProcessing = useCallback(async (mode: 'camera' | 'file' = 'file') => {
+  const handleStartProcessing = useCallback(async (mode: 'camera' | 'gallery' | 'file' = 'file') => {
     if (!user?.accessToken || !user?.id) {
       setOcrError('Authentication required. Please sign in to upload and extract medical reports.');
       return;
@@ -74,6 +74,7 @@ export default function OcrUploadScreen() {
     let chosenFileName = '';
     let chosenMimeType = '';
     let chosenFileSize: number | undefined;
+    let selectedBrowserFile: Blob | undefined;
 
     try {
       if (mode === 'camera') {
@@ -98,6 +99,28 @@ export default function OcrUploadScreen() {
         chosenFileName = asset.fileName || `clinical_scan_${Date.now()}.jpg`;
         chosenMimeType = asset.mimeType || 'image/jpeg';
         chosenFileSize = asset.fileSize;
+      } else if (mode === 'gallery') {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (perm.status !== 'granted') {
+          setOcrError('Photo library permission is required to select lab reports.');
+          return;
+        }
+
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          allowsEditing: false,
+          quality: 0.85,
+        });
+
+        if (result.canceled || !result.assets || result.assets.length === 0) {
+          return;
+        }
+
+        const asset = result.assets[0];
+        chosenFileUri = asset.uri;
+        chosenFileName = asset.fileName || `clinical_gallery_${Date.now()}.jpg`;
+        chosenMimeType = asset.mimeType || 'image/jpeg';
+        chosenFileSize = asset.fileSize;
       } else {
         const result = await DocumentPicker.getDocumentAsync({
           type: ['application/pdf', 'image/*'],
@@ -113,6 +136,9 @@ export default function OcrUploadScreen() {
         chosenFileName = asset.name || `lab_report_${Date.now()}.pdf`;
         chosenMimeType = asset.mimeType || (chosenFileName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
         chosenFileSize = asset.size;
+        // Expo Web returns the original browser File alongside its data URI.
+        // Passing it directly avoids losing the file during web picker cleanup.
+        selectedBrowserFile = (asset as any).file instanceof Blob ? (asset as any).file : undefined;
       }
     } catch (pickerErr: any) {
       setOcrError(`Unable to select file: ${pickerErr?.message || 'Unknown picker error'}`);
@@ -139,7 +165,7 @@ export default function OcrUploadScreen() {
       // 1. Call real backend PaddleOCR pipeline
       const ocrRes = await ocrService.uploadDocument(
         user.accessToken,
-        chosenFileUri,
+        selectedBrowserFile || chosenFileUri,
         chosenFileName,
         chosenMimeType,
         chosenFileSize
@@ -313,9 +339,9 @@ export default function OcrUploadScreen() {
               <Text style={styles.takePhotoBtnText}>Take a Photo</Text>
             </Pressable>
 
-            {/* Upload File */}
+            {/* Choose from Gallery */}
             <Pressable
-              onPress={() => handleStartProcessing('file')}
+              onPress={() => handleStartProcessing('gallery')}
               disabled={processing}
               style={({ pressed }) => [
                 styles.uploadFileBtn,
@@ -323,15 +349,36 @@ export default function OcrUploadScreen() {
                 pressed && styles.btnPressed,
               ]}
               accessibilityRole="button"
-              accessibilityLabel="Upload File"
+              accessibilityLabel="Choose from Gallery"
             >
               <Ionicons
-                name="cloud-upload-outline"
+                name="images-outline"
                 size={20}
                 color={themeAccent}
                 style={{ marginRight: 8 }}
               />
-              <Text style={[styles.uploadFileBtnText, { color: themeAccent }]}>Upload File</Text>
+              <Text style={[styles.uploadFileBtnText, { color: themeAccent }]}>Choose from Gallery</Text>
+            </Pressable>
+
+            {/* Upload PDF / File */}
+            <Pressable
+              onPress={() => handleStartProcessing('file')}
+              disabled={processing}
+              style={({ pressed }) => [
+                styles.uploadFileBtn,
+                { borderColor: '#CBD5E1', backgroundColor: '#F8FAFC' },
+                pressed && styles.btnPressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Upload Document or PDF"
+            >
+              <Ionicons
+                name="document-attach-outline"
+                size={20}
+                color="#475569"
+                style={{ marginRight: 8 }}
+              />
+              <Text style={[styles.uploadFileBtnText, { color: '#475569' }]}>Select PDF or Document</Text>
             </Pressable>
           </View>
 

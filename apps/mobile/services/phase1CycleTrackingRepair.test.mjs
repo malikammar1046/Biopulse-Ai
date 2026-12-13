@@ -1,3 +1,4 @@
+import { storeHarness } from './testHarness.mjs';
 /**
  * Phase 1 — Female Cycle Tracking Repair & Normalization Unit Tests
  *
@@ -115,22 +116,18 @@ test('Task 1.3: trackingService.ts code verification for supported columns and f
   );
 });
 
-test('Task 1.4: healthStore cycle length preservation and profile sync', () => {
+test('Task 1.4: healthStore cycle length preservation and profile sync', async () => {
   const storeContent = fs.readFileSync(path.join(rootDir, 'store/healthStore.tsx'), 'utf8');
 
-  // Verify updateCycle does not redundantly insert cycle_records
-  const updateCycleSection = storeContent.substring(
-    storeContent.indexOf('const updateCycle = useCallback'),
-    storeContent.indexOf('const logPeriodStart = useCallback')
-  );
-  assert.ok(
-    !updateCycleSection.includes('trackingService.logCycle'),
-    'updateCycle must not fire duplicate trackingService.logCycle'
-  );
-  assert.ok(
-    updateCycleSection.includes('updateUserProfileInDb'),
-    'updateCycle must sync cycle params to profiles table'
-  );
+  const profileWrites = [], cycleWrites = [];
+  const h = storeHarness({
+    updateUserProfileInDb: async (...args) => { profileWrites.push(args); return true; },
+    trackingService: { logCycle: async (...args) => { cycleWrites.push(args); return { data: null, error: null }; } },
+  });
+  assert.equal(await h.value().updateCycle({ cycleLength: 31 }), true);
+  assert.equal(profileWrites[0][2].cycle_length, '31');
+  assert.equal(h.value().cycle.cycleLength, 31);
+  assert.equal(cycleWrites.length, 0, 'Updating settings must not insert an extra period record');
 
   // Verify logCycleEntry updates profiles table
   const logCycleEntrySection = storeContent.substring(

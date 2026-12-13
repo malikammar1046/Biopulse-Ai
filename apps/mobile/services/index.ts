@@ -16,6 +16,7 @@ export * from './careCircleService';
 export * from './reportService';
 export * from './ocrService';
 export * from './nutritionService';
+export * from './adherenceService';
 export * from './companionService';
 export * from './notificationService';
 export * from './dashboardService';

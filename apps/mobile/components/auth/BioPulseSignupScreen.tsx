@@ -27,7 +27,7 @@ import {
   validateRegistrationPassword,
   validateConfirmPassword,
   validateTermsAgreement,
-  registerWithEmailAndPassword,
+  useAuth,
   UserProfile,
 } from '../../features/authentication';
 
@@ -61,6 +61,7 @@ export const BioPulseSignupScreen: React.FC<BioPulseSignupScreenProps> = ({
   onPrivacyPress,
   onGoogleSignup,
 }) => {
+  const { register } = useAuth();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
 
@@ -106,7 +107,7 @@ export const BioPulseSignupScreen: React.FC<BioPulseSignupScreenProps> = ({
     setIsLoading(true);
 
     try {
-      const result = await registerWithEmailAndPassword({
+      const result = await register({
         fullName: fullName.trim(),
         email: email.trim(),
         password,
@@ -116,6 +117,12 @@ export const BioPulseSignupScreen: React.FC<BioPulseSignupScreenProps> = ({
 
       if (!result.success || !result.user) {
         setGeneralError(result.errorMessage || 'Failed to create account. Please try again.');
+        setIsLoading(false);
+        return;
+      }
+
+      if (!result.user.accessToken) {
+        setGeneralError('Account created! Please confirm your email address, then sign in to begin your assessment.');
         setIsLoading(false);
         return;
       }
@@ -246,6 +253,9 @@ export const BioPulseSignupScreen: React.FC<BioPulseSignupScreenProps> = ({
                   }}
                   style={styles.checkboxRow}
                   hitSlop={6}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: termsAgreed }}
+                  accessibilityLabel="Agree to Terms of Service and Privacy Policy"
                 >
                   <View
                     style={[

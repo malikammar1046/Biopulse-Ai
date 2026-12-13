@@ -11,6 +11,7 @@
  */
 
 import { SUPABASE_URL, getSupabaseHeaders, safeRequest, ApiResponse } from './api';
+import { invalidateAdherenceProgress } from './adherenceService';
 
 // ============================================================================
 // CYCLE RECORD TYPES
@@ -696,10 +697,11 @@ export class TrackingService {
 
     if (res.error) return { data: null, error: res.error, status: res.status };
 
-    const row = Array.isArray(res.data) && res.data[0] ? res.data[0] : payload;
+    if (!Array.isArray(res.data) || !res.data[0]?.id) return { data: null, error: 'Save confirmation missing. Reload movement history before retrying.', status: 502 };
+    const row = res.data[0];
     return {
       data: {
-        id: String(row.id || 'fitness_log'),
+        id: String(row.id),
         userId,
         activityType: row.activity_type,
         activityName: row.activity_name,
@@ -727,11 +729,21 @@ export class TrackingService {
       headers: getSupabaseHeaders(token),
     });
 
+    if (!res.error) invalidateAdherenceProgress();
     return { data: !res.error, error: res.error, status: res.status };
   }
 
   static logActivity = TrackingService.logFitness;
+
+  static async updateFitnessLog(logId: string, token: string, input: { activityName: string; durationMinutes: number; notes?: string }): Promise<ApiResponse<boolean>> {
+    if (!logId || !token) return { data: false, error: 'Sign in to edit logs.', status: 401 };
+    const res = await safeRequest<unknown[]>(`${SUPABASE_URL}/rest/v1/fitness_logs?id=eq.${encodeURIComponent(logId)}`, {
+      method: 'PATCH', headers: { ...getSupabaseHeaders(token), Prefer: 'return=representation' },
+      body: JSON.stringify({ activity_name: input.activityName, duration_minutes: input.durationMinutes, notes: input.notes }),
+    });
+    if (!res.error) invalidateAdherenceProgress();
+    return { data: !res.error && !!res.data?.length, error: res.error, status: res.status };
+  }
 }
 
 export const trackingService = TrackingService;
-

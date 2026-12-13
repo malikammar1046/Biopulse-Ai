@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -44,12 +44,22 @@ export const DatePickerModal: React.FC<DatePickerModalProps> = ({
     if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
       return { year: parts[0], month: parts[1], day: parts[2] };
     }
-    return { year: 2002, month: 3, day: 15 };
-  }, [initialDateIso]);
+    const now = new Date();
+    const defaultYear = Math.max(currentYear - maxAge, Math.min(currentYear - minAge, currentYear - 25));
+    return { year: defaultYear, month: now.getMonth() + 1, day: now.getDate() };
+  }, [initialDateIso, currentYear, minAge, maxAge]);
 
   const [selectedYear, setSelectedYear] = useState<number>(parsed.year);
   const [selectedMonth, setSelectedMonth] = useState<number>(parsed.month); // 1-12
   const [selectedDay, setSelectedDay] = useState<number>(parsed.day); // 1-31
+
+  useEffect(() => {
+    if (visible) {
+      setSelectedYear(parsed.year);
+      setSelectedMonth(parsed.month);
+      setSelectedDay(parsed.day);
+    }
+  }, [visible, parsed]);
 
   // Compute days in the selected month/year
   const daysInMonth = useMemo(() => {

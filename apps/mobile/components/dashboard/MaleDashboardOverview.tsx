@@ -18,6 +18,7 @@ import { BioPulseColors } from '../../constants/Colors';
 import { BioPulseBackground } from '../common/BioPulseBackground';
 import { BioPulseBottomNav, BOTTOM_NAV_HEIGHT } from '../navigation';
 import { useDashboardData } from '../../hooks/useDashboardData';
+import { useHealthStore } from '../../store/healthStore';
 
 const HEART_EMBLEM = require('../../assets/biopulse_heart_emblem.png');
 const HERO_MALE_ART = require('../../assets/male_pathway_hero.png');
@@ -48,6 +49,7 @@ export const MaleDashboardOverview: React.FC<MaleDashboardOverviewProps> = ({
   const isTablet = width >= 768;
 
   const { state, data, error, isRefreshing, refresh, retry } = useDashboardData('male');
+  const { screening } = useHealthStore();
 
   const [medTakenLocal, setMedTakenLocal] = useState(false);
 
@@ -59,14 +61,28 @@ export const MaleDashboardOverview: React.FC<MaleDashboardOverviewProps> = ({
     return 'Member';
   }, [data?.userName]);
 
-  // Assessment derived state
+  // Assessment derived state (falls back seamlessly to immediate post-onboarding HealthStore screening)
   const assessment = data?.assessment;
-  const hasAssessment = Boolean(assessment && assessment.hasAssessment);
-  const probPercent = assessment?.probabilityPercent ?? null;
-  const riskLabel = assessment?.riskLabel ?? 'Not Screened';
-  const tierNumber = assessment?.tier ?? 1;
-  const lastAssessedMetaText = assessment?.lastAssessedDate
+  const storeHasAssessment = Boolean(
+    screening.tierStatus !== 'Not Assessed' &&
+      (typeof screening.probabilityPercent === 'number' || typeof screening.probability === 'number')
+  );
+  const hasAssessment = Boolean((assessment && assessment.hasAssessment) || storeHasAssessment);
+  const probPercent = assessment?.hasAssessment
+    ? assessment.probabilityPercent ?? null
+    : storeHasAssessment
+    ? screening.probabilityPercent ?? (typeof screening.probability === 'number' ? Math.round(screening.probability * 100) : null)
+    : null;
+  const riskLabel = assessment?.hasAssessment
+    ? assessment.riskLabel ?? 'Lower Risk'
+    : storeHasAssessment
+    ? screening.riskBand || 'Lower Risk'
+    : 'Not Screened';
+  const tierNumber = assessment?.hasAssessment ? assessment.tier ?? 1 : storeHasAssessment ? screening.tier || 1 : 1;
+  const lastAssessedMetaText = assessment?.hasAssessment && assessment.lastAssessedDate
     ? `Last assessed ${assessment.lastAssessedDate}`
+    : storeHasAssessment
+    ? `Last assessed ${screening.lastAssessedDate || 'Today'}`
     : 'No assessment recorded yet';
 
   // Active male medication reminder
@@ -238,7 +254,7 @@ export const MaleDashboardOverview: React.FC<MaleDashboardOverviewProps> = ({
                       {riskLabel}
                     </Text>
                   </View>
-                  <Text style={styles.tierMetaText}>Tier {tierNumber} • Questionnaire</Text>
+                  <Text style={styles.tierMetaText}>Tier {tierNumber} • {tierNumber >= 2 ? 'Questionnaire + Labs' : 'Questionnaire'}</Text>
                   <Text style={styles.lastAssessedMetaText}>{lastAssessedMetaText}</Text>
                 </View>
               </View>

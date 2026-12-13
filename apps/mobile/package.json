@@ -3,25 +3,38 @@
   "version": "1.0.0",
   "main": "expo-router/entry",
   "dependencies": {
+    "@expo/metro-runtime": "~4.0.1",
+    "@expo/vector-icons": "14.0.4",
     "escape-string-regexp": "^4.0.0",
     "expo": "~52.0.0",
     "expo-build-properties": "^0.13.3",
     "expo-constants": "~17.0.3",
-    "expo-document-picker": "^57.0.3",
-    "expo-image-picker": "^57.0.20",
+    "expo-dev-client": "5.0.20",
+    "expo-document-picker": "~13.0.3",
+    "expo-file-system": "18.0.12",
+    "expo-image-picker": "~16.0.6",
     "expo-linking": "~7.0.3",
     "expo-router": "~4.0.0",
+    "expo-secure-store": "14.0.1",
+    "expo-sharing": "13.0.1",
     "expo-status-bar": "~2.0.0",
     "nanoid": "^3.3.8",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "react-native": "0.76.5",
+    "react-native": "0.76.9",
     "react-native-reanimated": "~3.16.1",
     "react-native-safe-area-context": "4.12.0",
-    "react-native-screens": "~4.4.0"
+    "react-native-screens": "~4.4.0",
+    "react-native-web": "~0.19.13"
   },
   "devDependencies": {
+    "@babel/plugin-proposal-export-default-from": "7.29.7",
+    "@babel/plugin-syntax-export-default-from": "7.29.7",
+    "@babel/plugin-syntax-flow": "7.27.1",
+    "@babel/plugin-transform-flow-strip-types": "7.29.7",
+    "@babel/plugin-transform-runtime": "7.29.7",
     "@types/react": "~18.3.12",
+    "babel-plugin-transform-flow-enums": "0.0.2",
     "js-tokens": "^10.0.0",
     "metro": "^0.81.5",
     "typescript": "^5.9.3"
@@ -31,7 +44,10 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "type-check": "tsc --noEmit"
+    "type-check": "tsc --noEmit",
+    "test:offline": "node scripts/test-offline.mjs",
+    "check:expo": "expo install --check",
+    "bundle:check": "expo export --platform all --output-dir .audit-bundle"
   },
   "private": true
 }

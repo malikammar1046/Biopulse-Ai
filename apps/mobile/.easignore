@@ -14,3 +14,7 @@ ios
 *.p12
 *.key
 *.mobileprovision
+
+# Local bundle verification output
+**/.audit-bundle/**
+.audit-bundle

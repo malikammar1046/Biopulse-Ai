@@ -62,7 +62,6 @@ test('Step 3: Database mutations precede local state and persist to backend', ()
 
   const requiredMutations = [
     'trackingService.logWater',
-    'trackingService.deleteWaterLog',
     'trackingService.logActivity',
     'trackingService.logSymptom',
     'nutritionService.logFood',

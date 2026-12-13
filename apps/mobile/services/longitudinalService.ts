@@ -689,7 +689,7 @@ export const longitudinalService = {
           events.push({
             id: `evt-assess-${a.id}`,
             eventType: 'assessment',
-            title: `${a.pathway.includes('male') ? 'Hypogonadism' : 'PCOS'} Screening (${a.assessmentLevel})`,
+            title: `${(a.pathway === 'male' || a.pathway === 'male_hypogonadism') ? 'Hypogonadism' : 'PCOS'} Screening (${a.assessmentLevel})`,
             description: `Result: ${a.riskLabel} (${a.probabilityPercent}% probability).`,
             timestamp: a.createdAt,
             formattedDate: a.formattedDate,

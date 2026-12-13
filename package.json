@@ -8,9 +8,11 @@
     "dev:backend": "node scripts/run-python.mjs backend/manage.py runserver 127.0.0.1:8000",
     "dev:web": "npm run dev --prefix apps/web",
     "build": "npm run build --prefix apps/web",
-    "install:all": "npm install && npm install --prefix apps/web",
+    "install:all": "npm install && npm install --prefix apps/web && npm ci --prefix apps/mobile --legacy-peer-deps",
     "train:ml": "node scripts/run-python.mjs machine-learning/ml/training/train_pipeline.py",
-    "test:backend": "node scripts/run-python.mjs backend/manage.py test apps.intelligence"
+    "test:backend": "node scripts/run-python.mjs backend/manage.py test apps.intelligence",
+    "dev:mobile": "npm run start --prefix apps/mobile",
+    "check:mobile": "npm run type-check --prefix apps/mobile && npm run test:offline --prefix apps/mobile"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

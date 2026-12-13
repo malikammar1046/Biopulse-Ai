@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.biopulse.app",
-      "usesCleartextTraffic": true,
+      "usesCleartextTraffic": false,
       "adaptiveIcon": {
         "backgroundColor": "#090d16",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -36,7 +36,7 @@
         {
           "android": {
             "kotlinVersion": "1.9.25",
-            "usesCleartextTraffic": true
+            "usesCleartextTraffic": false
           }
         }
       ],
@@ -46,7 +46,8 @@
           "photosPermission": "BioPulse AI requires access to your photos to allow you to upload clinical lab reports.",
           "cameraPermission": "BioPulse AI requires camera access to capture clinical lab documents."
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "extra": {
       "router": {

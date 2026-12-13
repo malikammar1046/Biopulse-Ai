@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
-import { Linking } from 'react-native';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
+import { Linking, AppState } from 'react-native';
 import { UserProfile, HealthPathway, AuthState } from './types';
 import {
   loginWithEmailAndPassword,
@@ -22,6 +22,7 @@ interface AuthContextValue extends AuthState {
   logout: () => Promise<void>;
   resetPassword: (email: string) => Promise<{ success: boolean; message: string }>;
   selectPathway: (pathway: HealthPathway) => void;
+  markOnboarded: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -30,6 +31,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [user, setUser] = useState<UserProfile | null>(() => getCurrentUser());
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [pathway, setPathwayState] = useState<HealthPathway | null>(() => getCurrentUser()?.pathway || null);
+
+  const currentUserRef = useRef(user);
+  currentUserRef.current = user;
 
   useEffect(() => {
     let isMounted = true;
@@ -44,6 +48,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             if (currentUser) {
               try {
                 const dbProfile = await fetchUserProfileFromDb(currentUser.id, session.access_token);
+                if (!isMounted || mobileSupabaseAuth.getSession()?.user.id !== session.user.id) return;
                 if (dbProfile) {
                   if (dbProfile.pathway) {
                     currentUser.pathway = dbProfile.pathway as HealthPathway;
@@ -59,6 +64,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               } catch (e) {
                 console.warn('[BioPulse AuthContext] Profile load error:', e);
               }
+              if (!isMounted || mobileSupabaseAuth.getSession()?.user.id !== session.user.id) return;
               setUser({ ...currentUser });
               if (currentUser.pathway) {
                 setPathwayState(currentUser.pathway);
@@ -80,13 +86,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     // 2. Listen for Supabase session changes
     const unsubscribe = subscribeToAuthChanges((session) => {
       if (!isMounted) return;
+      setAuthExpired(!session);
       if (session?.user) {
         const currentUser = getCurrentUser();
-        setUser(currentUser);
-        if (currentUser?.pathway) {
-          setPathwayState(currentUser.pathway);
-        }
+        const previous = currentUserRef.current;
+        const next = currentUser && previous?.id === currentUser.id
+          ? { ...previous, ...currentUser, pathway: previous.pathway ?? currentUser.pathway, isOnboarded: previous.isOnboarded ?? currentUser.isOnboarded }
+          : currentUser;
+        currentUserRef.current = next;
+        setUser(next);
+        setPathwayState(next?.pathway ?? null);
       } else {
+        currentUserRef.current = null;
         setUser(null);
         setPathwayState(null);
       }
@@ -104,6 +115,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setUser(null);
         setPathwayState(null);
       }
+    });
+
+    const refreshTimer = setInterval(() => { void mobileSupabaseAuth.ensureValidSession(); }, 30000);
+    const appStateSubscription = AppState.addEventListener('change', state => {
+      if (state === 'active') void mobileSupabaseAuth.ensureValidSession();
     });
 
     // 4. Handle incoming deep links (Google OAuth redirect & recovery tokens)
@@ -141,6 +157,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       unsubscribe();
       unsubscribeAuthFailure();
       urlSubscription.remove();
+      appStateSubscription.remove();
+      clearInterval(refreshTimer);
     };
   }, []);
 
@@ -163,10 +181,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             // Non-blocking
           }
         }
+        if (mobileSupabaseAuth.getSession()?.user.id !== loadedUser.id) return { success: false, errorMessage: 'Sign-in was superseded. Please retry.' };
+        currentUserRef.current = loadedUser;
         setUser(loadedUser);
         if (loadedUser.pathway) {
           setPathwayState(loadedUser.pathway);
         }
+        return { ...res, user: loadedUser };
       }
       return res;
     } finally {
@@ -178,7 +199,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setIsLoading(true);
     try {
       const res = await registerWithEmailAndPassword(payload);
-      if (res.success && res.user) {
+      if (res.success && res.user?.accessToken) {
         setAuthExpired(false);
         setUser(res.user);
         if (res.user.pathway) {
@@ -210,9 +231,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const selectPathway = useCallback((newPathway: HealthPathway) => {
     setPathwayState(newPathway);
     const updated = updateUserPathway(newPathway);
-    if (updated) {
-      setUser({ ...updated });
-    }
+    setUser((prev) => {
+      const next = updated
+        ? { ...updated, isOnboarded: updated.isOnboarded ?? prev?.isOnboarded }
+        : prev
+        ? { ...prev, pathway: newPathway }
+        : null;
+      currentUserRef.current = next;
+      return next;
+    });
     if (user?.id && user?.accessToken) {
       updateUserPathwayInDb(user.id, user.accessToken, newPathway).catch((err) => {
         console.warn('[BioPulse AuthContext] Error updating pathway in DB:', err);
@@ -220,8 +247,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, [user?.id, user?.accessToken]);
 
+  const markOnboarded = useCallback(() => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, isOnboarded: true };
+      currentUserRef.current = next;
+      return next;
+    });
+  }, []);
+
   const value: AuthContextValue = {
-    isAuthenticated: Boolean(user),
+    isAuthenticated: Boolean(user?.accessToken),
     user,
     isLoading,
     pathway,
@@ -230,6 +266,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     logout,
     resetPassword,
     selectPathway,
+    markOnboarded,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

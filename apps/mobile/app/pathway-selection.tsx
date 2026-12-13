@@ -126,15 +126,12 @@ export default function PathwaySelectionScreen() {
                   Understand your hormonal health with AI-powered screening.
                 </Text>
 
-                <Pressable
-                  onPress={() => handleSelectPathway('female_pcos')}
+                <View
                   style={styles.femaleButton}
-                  accessibilityRole="button"
-                  accessibilityLabel="Continue to Female Health"
                 >
                   <Text style={styles.buttonText}>Continue</Text>
                   <Ionicons name="arrow-forward" size={16} color="#FFFFFF" />
-                </Pressable>
+                </View>
               </View>
             </Pressable>
 
@@ -166,15 +163,12 @@ export default function PathwaySelectionScreen() {
                   Assess your hormonal health and overall vitality with AI-powered screening.
                 </Text>
 
-                <Pressable
-                  onPress={() => handleSelectPathway('male_hypogonadism')}
+                <View
                   style={styles.maleButton}
-                  accessibilityRole="button"
-                  accessibilityLabel="Continue to Male Health"
                 >
                   <Text style={styles.buttonText}>Continue</Text>
                   <Ionicons name="arrow-forward" size={16} color="#FFFFFF" />
-                </Pressable>
+                </View>
               </View>
             </Pressable>
           </View>

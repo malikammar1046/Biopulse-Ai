@@ -26,7 +26,7 @@ test('Screen 34: Guidance Home validates Next Best Action, categorized sections,
   assert.ok(content.includes('BioPulseBottomNav'), 'Must have fixed bottom navigation');
 });
 
-test('Screen 35: Recommendations validates categories and What, Why, How structure', () => {
+test('Screen 35: Recommendations validates backend categories, safety and loading', () => {
   const content = fs.readFileSync(recommendationsFile, 'utf8');
 
   // Categories
@@ -35,12 +35,10 @@ test('Screen 35: Recommendations validates categories and What, Why, How structu
   assert.ok(content.includes('Lifestyle'), 'Must have Lifestyle category');
   assert.ok(content.includes('Follow-up'), 'Must have Follow-up category');
 
-  // What, Why, How breakdown
-  assert.ok(content.includes('What') && content.includes('Why') && content.includes('How'),
-    'Must break down recommendations into What, Why, and How');
-  assert.ok(content.includes('Eat Low-GI Breakfast'), 'Must include breakfast recommendation');
-  assert.ok(content.includes('Walk for 30 Minutes Daily'), 'Must include walking recommendation');
-  assert.ok(content.includes('Improve Sleep Quality'), 'Must include sleep recommendation');
+  assert.ok(content.includes('useRecommendations()'), 'Must load authenticated personalized recommendations');
+  assert.ok(content.includes('PillarContent') && content.includes('SafetyNotices'), 'Must display actual pillars and safety output');
+  assert.ok(content.includes('RecommendationState') && content.includes('RefreshControl'), 'Must expose loading/error handling and refresh');
+  assert.ok(!content.includes('Eat Low-GI Breakfast'), 'Must not embed hardcoded medical advice');
 });
 
 test('Screen 36: AI Companion validates disclaimer, header, quick prompts, and chat layout', () => {

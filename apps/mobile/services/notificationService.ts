@@ -219,7 +219,8 @@ export const notificationService = {
 
     try {
       const currentRes = await this.getPreferences(token, userId);
-      const current = currentRes.data || DEFAULT_NOTIFICATION_PREFERENCES;
+      if (currentRes.error || !currentRes.data) return createErrorResponse<NotificationPreferences>(currentRes.error || 'Unable to load existing preferences', currentRes.status);
+      const current = currentRes.data;
       const merged: NotificationPreferences = { ...current, ...prefs };
       const serialized = JSON.stringify(merged);
 
@@ -473,8 +474,8 @@ export const notificationService = {
           if (!existingEntityIds.has(rep.id)) {
             toInsert.push({
               user_id: userId,
-              title: rep.status === 'completed' ? 'Lab upload processed' : 'Lab report processing',
-              subtitle: `${rep.title || rep.file_name || 'Hormone panel'}\nhas been analyzed and verified.`,
+              title: rep.status === 'verified' ? 'Lab upload processed' : 'Lab report processing',
+              subtitle: `${rep.title || rep.file_name || 'Lab report'}\n${rep.status === 'verified' ? 'Verified results are available.' : 'Review and confirm extracted values before use.'}`,
               category: 'System',
               notification_type: 'lab_report',
               related_entity_id: rep.id,

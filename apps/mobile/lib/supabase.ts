@@ -7,7 +7,7 @@
  */
 
 import { Platform, Linking } from 'react-native';
-import { persistentStorage } from './storage';
+import { authStorage } from './authStorage';
 
 declare const process: {
   env: Record<string, string | undefined>;
@@ -65,6 +65,9 @@ export interface SupabaseAuthResponse {
 
 // In-memory session cache for current runtime
 let activeSessionCache: SupabaseAuthSession | null = null;
+let sessionEpoch = 0;
+let refreshInFlight: Promise<SupabaseAuthSession | null> | null = null;
+let storageQueue: Promise<void> = Promise.resolve();
 const sessionListeners: Array<(session: SupabaseAuthSession | null) => void> = [];
 
 export function subscribeToAuthChanges(
@@ -79,16 +82,12 @@ export function subscribeToAuthChanges(
 
 function notifyAuthListeners(session: SupabaseAuthSession | null, persist = true) {
   activeSessionCache = session;
+  sessionEpoch++;
   if (persist) {
-    if (session) {
-      persistentStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session)).catch((e) => {
-        console.warn('[BioPulse Supabase] Failed to persist session:', e);
-      });
-    } else {
-      persistentStorage.removeItem(AUTH_SESSION_STORAGE_KEY).catch((e) => {
-        console.warn('[BioPulse Supabase] Failed to remove persisted session:', e);
-      });
-    }
+    storageQueue = storageQueue.catch(() => {}).then(() => session
+      ? authStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session))
+      : authStorage.removeItem(AUTH_SESSION_STORAGE_KEY));
+    storageQueue.catch(() => console.warn('[BioPulse Supabase] Session could not be saved securely.'));
   }
 
   sessionListeners.forEach((listener) => {
@@ -463,18 +462,16 @@ export const mobileSupabaseAuth = {
    * Sign out and clear active session
    */
   async signOut(): Promise<void> {
-    if (activeSessionCache?.access_token) {
+    const accessToken = activeSessionCache?.access_token;
+    notifyAuthListeners(null);
+    await storageQueue;
+    if (accessToken) {
       try {
-        await fetchAuthEndpoint('/logout', {
-          method: 'POST',
-          token: activeSessionCache.access_token,
-          timeoutMs: 4000,
-        });
+        await fetchAuthEndpoint('/logout', { method: 'POST', token: accessToken, timeoutMs: 4000 });
       } catch {
-        // Silently clear local session on network failure
+        // Local credentials are already cleared, including while offline.
       }
     }
-    notifyAuthListeners(null);
   },
 
   /**
@@ -496,66 +493,70 @@ export const mobileSupabaseAuth = {
    */
   async refreshSession(refreshToken?: string): Promise<SupabaseAuthSession | null> {
     const tokenToUse = refreshToken || activeSessionCache?.refresh_token;
-    if (!tokenToUse) {
-      return null;
-    }
-
-    try {
-      const { status, body } = await fetchAuthEndpoint('/token?grant_type=refresh_token', {
-        method: 'POST',
-        body: { refresh_token: tokenToUse },
-      });
-
-      if (status >= 200 && status < 300 && body.access_token && body.user) {
-        const refreshedSession: SupabaseAuthSession = {
-          access_token: body.access_token,
-          token_type: body.token_type || 'bearer',
-          expires_in: body.expires_in || 3600,
-          expires_at: Math.floor(Date.now() / 1000) + (body.expires_in || 3600),
-          refresh_token: body.refresh_token || tokenToUse,
-          user: body.user,
-        };
-        notifyAuthListeners(refreshedSession, true);
-        return refreshedSession;
+    if (!tokenToUse) return null;
+    if (refreshInFlight) return refreshInFlight;
+    const epoch = sessionEpoch;
+    const owner = activeSessionCache?.user.id;
+    const request = (async () => {
+      try {
+        const { status, body } = await fetchAuthEndpoint('/token?grant_type=refresh_token', {
+          method: 'POST', body: { refresh_token: tokenToUse },
+        });
+        if (epoch !== sessionEpoch) return null;
+        if (status >= 200 && status < 300 && body.access_token && body.user?.id && (!owner || body.user.id === owner)) {
+          const session: SupabaseAuthSession = {
+            access_token: body.access_token, token_type: body.token_type || 'bearer',
+            expires_in: body.expires_in || 3600,
+            expires_at: Math.floor(Date.now() / 1000) + (body.expires_in || 3600),
+            refresh_token: body.refresh_token || tokenToUse, user: body.user,
+          };
+          notifyAuthListeners(session);
+          return session;
+        }
+        if (status === 400 || status === 401 || status === 403) notifyAuthListeners(null);
+      } catch {
+        // A transient outage must never publish an expired session.
       }
-    } catch (err) {
-      console.warn('[BioPulse Supabase] Token refresh error:', err);
-    }
-    return null;
+      return null;
+    })();
+    refreshInFlight = request;
+    try { return await request; }
+    finally { if (refreshInFlight === request) refreshInFlight = null; }
   },
 
-  /**
-   * Restore stored session from persistent storage on startup
-   */
+  async ensureValidSession(): Promise<SupabaseAuthSession | null> {
+    const session = activeSessionCache;
+    if (!session) return null;
+    if (session.expires_at && session.expires_at > Math.floor(Date.now() / 1000) + 60) return session;
+    const refreshed = await this.refreshSession();
+    if (!refreshed && activeSessionCache === session && (!session.expires_at || session.expires_at <= Math.floor(Date.now() / 1000))) {
+      notifyAuthListeners(null);
+    }
+    return refreshed;
+  },
+
+  /** Restore from secure native credentials or the current browser tab. */
   async restoreSession(): Promise<SupabaseAuthSession | null> {
+    const epoch = sessionEpoch;
     try {
-      const raw = await persistentStorage.getItem(AUTH_SESSION_STORAGE_KEY);
-      if (!raw) {
+      await storageQueue.catch(() => {});
+      const raw = await authStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+      if (!raw || epoch !== sessionEpoch) return activeSessionCache;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed.refresh_token !== 'string' || !parsed.refresh_token) {
+        await authStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
         return null;
       }
-
-      const parsed: SupabaseAuthSession = JSON.parse(raw);
-      if (!parsed?.access_token || !parsed?.user) {
-        await persistentStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
-        return null;
+      if (parsed.access_token && parsed.user?.id && parsed.expires_at > Math.floor(Date.now() / 1000) + 60) {
+        notifyAuthListeners(parsed, false);
+        return parsed;
       }
-
-      const nowSec = Math.floor(Date.now() / 1000);
-      const isExpired = parsed.expires_at ? parsed.expires_at <= nowSec + 60 : false;
-
-      if (isExpired && parsed.refresh_token) {
-        const refreshed = await this.refreshSession(parsed.refresh_token);
-        if (refreshed) {
-          return refreshed;
-        }
+      return await this.refreshSession(parsed.refresh_token);
+    } catch {
+      if (epoch === sessionEpoch) {
+        notifyAuthListeners(null);
+        await storageQueue.catch(() => {});
       }
-
-      // Valid session restored
-      notifyAuthListeners(parsed, false);
-      return parsed;
-    } catch (err) {
-      console.warn('[BioPulse Supabase] Session restoration failed:', err);
-      await persistentStorage.removeItem(AUTH_SESSION_STORAGE_KEY).catch(() => {});
       return null;
     }
   },

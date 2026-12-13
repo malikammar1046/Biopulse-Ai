@@ -189,7 +189,7 @@ test('Phase 16.4 & 16.5: Authoritative thresholds are synchronized and backend r
     'resolveRiskBand must be exported'
   );
   assert.ok(
-    assessContent.includes("isMale = (module || '').toLowerCase().includes('male')"),
+    (assessContent.includes("pathway === 'male_hypogonadism'") || assessContent.includes('resolveAssessmentPathway')),
     'resolveRiskBand must distinguish male pathway'
   );
 

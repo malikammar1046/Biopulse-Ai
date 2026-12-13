@@ -1,3 +1,4 @@
+import { storeHarness, settle } from './testHarness.mjs';
 /**
  * BioPulse Mobile — Phase 11 Longitudinal Health Test Suite
  *
@@ -247,7 +248,7 @@ test('Phase 11: Enforces user isolation on queries and purges all historical sta
 // ============================================================================
 // TEST 7: Pathway Isolation (Female vs Male)
 // ============================================================================
-test('Phase 11: Strictly isolates female and male longitudinal modules and metrics', () => {
+test('Phase 11: Strictly isolates female and male longitudinal modules and metrics', async () => {
   const servicePath = resolveMobileFile('services/longitudinalService.ts');
   const storePath = resolveMobileFile('store/healthStore.tsx');
   const progressPath = resolveMobileFile('app/(app)/progress.tsx');
@@ -263,11 +264,19 @@ test('Phase 11: Strictly isolates female and male longitudinal modules and metri
     'longitudinalService must filter modules based on pathway'
   );
 
-  // Verify switchPathway re-queries assessment history for the target pathway
-  assert.ok(
-    storeContent.includes('assessmentService.fetchAssessmentHistory(user.id, p)'),
-    'switchPathway must re-query assessment history for the new pathway'
-  );
+  const requested = [];
+  const h = storeHarness({
+    assessmentService: {
+      fetchActiveScreeningAssessment: async () => null,
+      fetchAssessmentHistory: async (id, module) => { requested.push([id, module]); return [{ id: 'male-history', module }]; },
+    },
+  });
+  h.value().updateScreeningAssessment({ probability: 0.7, probabilityPercent: 70, tierStatus: 'Tier 1 Complete' });
+  h.value().switchPathway('male');
+  assert.equal(h.value().screening.tierStatus, 'Not Assessed');
+  await settle();
+  assert.deepEqual(requested, [['alice', 'male_hypogonadism']]);
+  assert.equal(h.value().assessmentHistory[0].module, 'male_hypogonadism');
 
   // Verify male metrics show Testosterone and zero cycle UI
   assert.ok(

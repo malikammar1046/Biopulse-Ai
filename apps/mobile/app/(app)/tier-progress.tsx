@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,7 +8,8 @@ import {
   Image,
   useWindowDimensions,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
+import { mapVerifiedLabsToTier2Inputs, resolveAssessmentPathway, submitTier2AssessmentWithStatus } from '../../services/assessmentService';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
@@ -37,13 +38,34 @@ export default function TierProgressScreen() {
   const { width } = useWindowDimensions();
   const isTablet = width >= 768;
 
-  const { isFemale, screening } = useHealthStore();
+  const { isFemale, screening, pathway, verifiedLabs, loadVerifiedLabs, refreshAssessment } = useHealthStore();
+  const params = useLocalSearchParams<{ notice?: string }>();
+  const [retrying, setRetrying] = useState(false);
+  const [retryMessage, setRetryMessage] = useState<string | null>(null);
+  const retryLock = useRef(false);
+  useFocusEffect(useCallback(() => { void loadVerifiedLabs(); }, [loadVerifiedLabs]));
+  const retryTier2 = async () => {
+    if (retryLock.current) return;
+    const module = resolveAssessmentPathway(pathway);
+    if (!module) { setRetryMessage('Confirm your health pathway before screening.'); return; }
+    const { inputs, rejected } = mapVerifiedLabsToTier2Inputs(verifiedLabs.filter(lab => lab.userVerified === true), module);
+    if (!Object.keys(inputs).length) { setRetryMessage('No supported verified labs are available. Add or verify your results first.'); return; }
+    retryLock.current = true; setRetrying(true); setRetryMessage(null);
+    try {
+      const result = await submitTier2AssessmentWithStatus(inputs, module);
+      if (result.error || !result.data) { setRetryMessage(result.error || 'Tier 2 could not be completed. Your labs remain saved.'); return; }
+      await refreshAssessment();
+      setRetryMessage(rejected.length ? `Screening updated. ${rejected.length} unsupported or duplicate result(s) were excluded from inference.` : 'Screening updated using your saved verified labs.');
+    } finally { retryLock.current = false; setRetrying(false); }
+  };
 
   const themeAccent = isFemale ? '#F43F7D' : '#0284C7';
   const topPad = Math.max(insets.top, 12);
   const bottomPad = Math.max(insets.bottom, 20);
 
   const isTier1Complete = screening.tierStatus !== 'Not Assessed';
+  const isTier2Complete = screening.tier >= 2 || screening.tierStatus.includes('Tier 2');
+  const isTier3Complete = screening.tier >= 3 || screening.tierStatus.includes('Tier 3');
 
   return (
     <BioPulseBackground style={styles.root}>
@@ -119,10 +141,14 @@ export default function TierProgressScreen() {
             <View style={styles.timelineRow}>
               {/* Node Indicator Col */}
               <View style={styles.nodeColumn}>
-                <View style={[styles.nodeCircle, { backgroundColor: themeAccent }]}>
-                  <Text style={styles.nodeNumberText}>2</Text>
+                <View style={[styles.nodeCircle, { backgroundColor: isTier2Complete ? themeAccent : '#FFFFFF' }, !isTier2Complete && styles.nodeCirclePending]}>
+                  {isTier2Complete ? (
+                    <Ionicons name="checkmark" size={16} color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.nodeNumberTextPending}>2</Text>
+                  )}
                 </View>
-                <View style={[styles.connectingLine, { backgroundColor: '#E2E8F0' }]} />
+                <View style={[styles.connectingLine, { backgroundColor: isTier2Complete ? themeAccent : '#E2E8F0' }]} />
               </View>
 
               {/* Node Content Card */}
@@ -131,14 +157,23 @@ export default function TierProgressScreen() {
                   <Text style={styles.tierTitle}>
                     Tier 2{'\n'}Clinical Hormone Labs
                   </Text>
-                  <View style={styles.recommendedBadge}>
-                    <Text style={styles.recommendedBadgeText}>Recommended</Text>
+                  <View style={isTier2Complete ? styles.completedBadge : styles.recommendedBadge}>
+                    <Text style={isTier2Complete ? styles.completedBadgeText : styles.recommendedBadgeText}>
+                      {isTier2Complete ? 'Completed' : 'Recommended'}
+                    </Text>
                   </View>
                 </View>
                 <Text style={styles.tierDescription}>
-                  Higher level results to get a more accurate risk assessment.
+                  {isTier2Complete
+                    ? 'Your verified clinical labs are included in the cumulative assessment.'
+                    : 'Higher level results to get a more accurate risk assessment.'}
                 </Text>
+                {isTier2Complete && (
+                  <Text style={styles.tierDateMeta}>{screening.lastAssessedDate || 'Recent Assessment'}</Text>
+                )}
 
+                {(retryMessage || params.notice) && <Text accessibilityRole="alert" style={styles.tierDescription}>{retryMessage || params.notice}</Text>}
+                {verifiedLabs.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="Run Tier 2 with saved verified labs" disabled={retrying} onPress={retryTier2} style={[styles.tierCtaBtn, { backgroundColor: themeAccent, marginBottom: 8 }]}><Text style={styles.tierCtaBtnText}>{retrying ? 'Updating screening…' : 'Run screening with saved labs'}</Text></Pressable>}
                 <Pressable
                   onPress={() => router.push('/(app)/add-labs')}
                   style={({ pressed }) => [
@@ -149,7 +184,7 @@ export default function TierProgressScreen() {
                   accessibilityRole="button"
                   accessibilityLabel="Add Lab Results"
                 >
-                  <Text style={styles.tierCtaBtnText}>Add Lab Results</Text>
+                  <Text style={styles.tierCtaBtnText}>{isTier2Complete ? 'Update Lab Results' : 'Add Lab Results'}</Text>
                 </Pressable>
               </View>
             </View>
@@ -158,8 +193,12 @@ export default function TierProgressScreen() {
             <View style={styles.timelineRow}>
               {/* Node Indicator Col */}
               <View style={styles.nodeColumn}>
-                <View style={[styles.nodeCircle, styles.nodeCirclePending]}>
-                  <Text style={styles.nodeNumberTextPending}>3</Text>
+                <View style={[styles.nodeCircle, isTier3Complete ? { backgroundColor: themeAccent } : styles.nodeCirclePending]}>
+                  {isTier3Complete ? (
+                    <Ionicons name="checkmark" size={16} color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.nodeNumberTextPending}>3</Text>
+                  )}
                 </View>
               </View>
 
@@ -169,8 +208,10 @@ export default function TierProgressScreen() {
                   <Text style={styles.tierTitle}>
                     Tier 3{'\n'}{isFemale ? 'Ultrasound (Optional)' : 'Guidance & Protocol'}
                   </Text>
-                  <View style={styles.optionalBadge}>
-                    <Text style={styles.optionalBadgeText}>Optional</Text>
+                  <View style={isTier3Complete ? styles.completedBadge : styles.optionalBadge}>
+                    <Text style={isTier3Complete ? styles.completedBadgeText : styles.optionalBadgeText}>
+                      {isTier3Complete ? 'Completed' : 'Optional'}
+                    </Text>
                   </View>
                 </View>
                 <Text style={styles.tierDescription}>

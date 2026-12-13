@@ -1,13 +1,16 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
+  Modal,
+  Alert,
   StyleSheet,
   ScrollView,
   Pressable,
   ActivityIndicator,
   RefreshControl,
   useWindowDimensions,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,6 +21,7 @@ import { BioPulseBackground } from '../../components/common/BioPulseBackground';
 import { useAuth } from '../../features/authentication';
 import { useHealthStore } from '../../store';
 import { formatAssessmentDate } from '../../services/assessmentService';
+import { reportService, ReportDetailEntity } from '../../services/reportService';
 
 interface ReportCardItem {
   id: string;
@@ -52,7 +56,7 @@ export default function ReportsScreen() {
   const { width } = useWindowDimensions();
   const isTablet = width >= 768;
 
-  const { pathway } = useAuth();
+  const { pathway, user } = useAuth();
   const isFemale = pathway !== 'male_hypogonadism' && pathway !== 'male';
 
   const {
@@ -62,7 +66,70 @@ export default function ReportsScreen() {
     isLoadingReports,
     reportError,
     loadReports,
+    deleteReport,
   } = useHealthStore();
+
+  const [selectedReportDetail, setSelectedReportDetail] = useState<ReportDetailEntity | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  const handleCardPress = useCallback(async (item: ReportCardItem) => {
+    if (item.category === 'Lab Reports') {
+      if (user?.id && user?.accessToken) {
+        setLoadingDetail(true);
+        try {
+          const res = await reportService.getReportDetail(item.id, user.id, user.accessToken);
+          setLoadingDetail(false);
+          if (res.data) {
+            setSelectedReportDetail(res.data);
+            return;
+          }
+        } catch {
+          setLoadingDetail(false);
+        }
+      }
+      setSelectedReportDetail({
+        id: item.id,
+        title: item.title,
+        date: item.date,
+        type: 'Lab',
+        status: item.status,
+        results: [],
+      });
+      return;
+    }
+
+    if (item.route) {
+      router.push(item.route as any);
+    }
+  }, [user?.id, user?.accessToken, router]);
+
+  const handleDeleteSelectedReport = useCallback(async () => {
+    if (!selectedReportDetail) return;
+    const confirmDelete = async () => {
+      const repId = selectedReportDetail.id;
+      const deleted = await deleteReport(repId);
+      if (!deleted) { Alert.alert('Delete failed', 'Your report has not been removed. Reconnect and retry.'); return; }
+      setSelectedReportDetail(null);
+      await loadReports?.();
+    };
+
+    if (Platform.OS === 'web') {
+      await confirmDelete();
+    } else {
+      Alert.alert(
+        'Delete Medical Report',
+        `Are you sure you want to permanently delete "${selectedReportDetail.title}"?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete',
+            style: 'destructive',
+            onPress: confirmDelete,
+          },
+        ]
+      );
+    }
+  }, [selectedReportDetail, deleteReport, loadReports]);
 
   useEffect(() => {
     loadReports?.();
@@ -246,7 +313,7 @@ export default function ReportsScreen() {
                 Complete a clinical screening assessment or upload lab results to view generated health reports.
               </Text>
               <Pressable
-                onPress={() => router.push('/(app)/assessment')}
+                onPress={() => router.push('/(app)/screening')}
                 style={styles.emptyBtn}
               >
                 <Text style={styles.emptyBtnText}>Start Assessment</Text>
@@ -256,7 +323,7 @@ export default function ReportsScreen() {
             displayedReports.map((item) => (
               <Pressable
                 key={item.id}
-                onPress={() => item.route && router.push(item.route as any)}
+                onPress={() => handleCardPress(item)}
                 style={({ pressed }) => [styles.reportCard, pressed && styles.cardPressed]}
               >
                 {/* Icon Box */}
@@ -305,6 +372,100 @@ export default function ReportsScreen() {
           )}
         </View>
       </ScrollView>
+      {/* REPORT DETAIL MODAL */}
+      <Modal
+        visible={Boolean(selectedReportDetail)}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setSelectedReportDetail(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 20) + 10 }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>{selectedReportDetail?.title}</Text>
+                <Text style={styles.modalDate}>{selectedReportDetail?.date} • {selectedReportDetail?.status}</Text>
+              </View>
+              <Pressable
+                onPress={() => setSelectedReportDetail(null)}
+                style={styles.modalCloseBtn}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={22} color="#64748B" />
+              </Pressable>
+            </View>
+
+            <ScrollView style={styles.modalScroll} showsVerticalScrollIndicator={false}>
+              {selectedReportDetail?.fileName ? (
+                <View style={styles.modalMetaRow}>
+                  <Ionicons name="document-text-outline" size={16} color="#64748B" style={{ marginRight: 6 }} />
+                  <Text style={styles.modalMetaText}>{selectedReportDetail.fileName}</Text>
+                </View>
+              ) : null}
+
+              <Text style={styles.modalSectionHeading}>Observed Test Results</Text>
+
+              {(!selectedReportDetail?.results || selectedReportDetail.results.length === 0) ? (
+                <View style={styles.modalEmptyBox}>
+                  <Text style={styles.modalEmptyText}>No specific biomarker rows recorded for this report header.</Text>
+                </View>
+              ) : (
+                selectedReportDetail.results.map((res, idx) => (
+                  <View key={res.id || `res_${idx}`} style={styles.modalResultRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.modalResultName}>{res.testName}</Text>
+                      {res.referenceRange ? (
+                        <Text style={styles.modalResultRange}>Ref: {res.referenceRange}</Text>
+                      ) : null}
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.modalResultValue}>
+                        {res.value} {res.unit}
+                      </Text>
+                      <View
+                        style={[
+                          styles.modalStatusBadge,
+                          res.status === 'Normal' && styles.modalStatusNormal,
+                          res.status === 'High' && styles.modalStatusHigh,
+                          res.status === 'Low' && styles.modalStatusLow,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.modalStatusText,
+                            res.status === 'Normal' && styles.modalStatusTextNormal,
+                            res.status === 'High' && styles.modalStatusTextHigh,
+                            res.status === 'Low' && styles.modalStatusTextLow,
+                          ]}
+                        >
+                          {res.status}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+
+            <View style={styles.modalActionsRow}>
+              <Pressable
+                onPress={handleDeleteSelectedReport}
+                style={styles.modalDeleteBtn}
+              >
+                <Ionicons name="trash-outline" size={16} color="#DC2626" style={{ marginRight: 6 }} />
+                <Text style={styles.modalDeleteText}>Delete Report</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setSelectedReportDetail(null)}
+                style={styles.modalDoneBtn}
+              >
+                <Text style={styles.modalDoneText}>Done</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -511,4 +672,154 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
   },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingTop: 20,
+    paddingHorizontal: 20,
+    maxHeight: '80%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  modalDate: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  modalCloseBtn: {
+    padding: 6,
+    borderRadius: 20,
+    backgroundColor: '#F1F5F9',
+  },
+  modalScroll: {
+    marginVertical: 14,
+  },
+  modalMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 8,
+    padding: 8,
+    marginBottom: 14,
+  },
+  modalMetaText: {
+    fontSize: 12,
+    color: '#475569',
+  },
+  modalSectionHeading: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#334155',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 10,
+  },
+  modalEmptyBox: {
+    paddingVertical: 20,
+    alignItems: 'center',
+  },
+  modalEmptyText: {
+    fontSize: 13,
+    color: '#94A3B8',
+  },
+  modalResultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F8FAFC',
+  },
+  modalResultName: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  modalResultRange: {
+    fontSize: 11,
+    color: '#94A3B8',
+    marginTop: 1,
+  },
+  modalResultValue: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  modalStatusBadge: {
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    marginTop: 2,
+  },
+  modalStatusNormal: {
+    backgroundColor: '#ECFDF5',
+  },
+  modalStatusHigh: {
+    backgroundColor: '#FEF2F2',
+  },
+  modalStatusLow: {
+    backgroundColor: '#EFF6FF',
+  },
+  modalStatusText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  modalStatusTextNormal: {
+    color: '#059669',
+  },
+  modalStatusTextHigh: {
+    color: '#DC2626',
+  },
+  modalStatusTextLow: {
+    color: '#2563EB',
+  },
+  modalActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  modalDeleteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#FEF2F2',
+  },
+  modalDeleteText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#DC2626',
+  },
+  modalDoneBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderRadius: 10,
+    backgroundColor: '#0F172A',
+  },
+  modalDoneText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  }
 });

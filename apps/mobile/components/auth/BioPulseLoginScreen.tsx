@@ -24,7 +24,7 @@ import { Logo } from '../brand/Logo';
 import {
   validateEmail,
   validatePassword,
-  loginWithEmailAndPassword,
+  useAuth,
   UserProfile,
 } from '../../features/authentication';
 
@@ -57,6 +57,7 @@ export const BioPulseLoginScreen: React.FC<BioPulseLoginScreenProps> = ({
   onSignUp,
   onGoogleLogin,
 }) => {
+  const { login } = useAuth();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
 
@@ -99,7 +100,7 @@ export const BioPulseLoginScreen: React.FC<BioPulseLoginScreenProps> = ({
     setIsLoading(true);
 
     try {
-      const result = await loginWithEmailAndPassword(email.trim(), password);
+      const result = await login(email.trim(), password);
 
       if (!result.success || !result.user) {
         setGeneralError(result.errorMessage || 'Invalid email or password.');

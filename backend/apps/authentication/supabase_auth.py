@@ -71,6 +71,15 @@ class SupabaseAuthentication(BaseAuthentication):
         if cls._jwks_client is None:
             supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
             if supabase_url:
+                if supabase_url.startswith("http://127.0.0.1") or supabase_url.startswith("http://localhost"):
+                    existing_no_proxy = os.environ.get("NO_PROXY", "")
+                    hosts = [h.strip() for h in existing_no_proxy.split(",") if h.strip()]
+                    for loopback in ("127.0.0.1", "localhost"):
+                        if loopback not in hosts:
+                            hosts.append(loopback)
+                    joined = ",".join(hosts)
+                    os.environ["NO_PROXY"] = joined
+                    os.environ["no_proxy"] = joined
                 jwks_url = f"{supabase_url}/auth/v1/.well-known/jwks.json"
                 cls._jwks_client = PyJWKClient(jwks_url, cache_keys=True)
         return cls._jwks_client

@@ -39,7 +39,8 @@
       "@utils/*": [
         "./utils/*"
       ]
-    }
+    },
+    "module": "esnext"
   },
   "include": [
     "**/*.ts",

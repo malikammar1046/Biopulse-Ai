@@ -1,4 +1,4 @@
-export type HealthPathway = 'female_pcos' | 'male_hypogonadism' | 'female' | 'male';
+export type HealthPathway = 'female_pcos' | 'male_hypogonadism' | 'female' | 'male' | 'unresolved';
 
 export interface UserProfile {
   id: string;

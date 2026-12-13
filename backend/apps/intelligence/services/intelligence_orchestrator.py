@@ -537,23 +537,55 @@ def extract_male_patient_raw_inputs(health_data: Any, passed_data: dict | None =
     lifestyle = _get_val(p, "lifestyle") or {}
     conds = _get_val(p, "conditions") or _get_val(p, "diagnosedConditions") or []
     adam = _get_val(mh, "adamResponses") or _get_val(mh, "adam_responses") or {}
+    passed_adam = _get_val(passed, "adam_answers") or _get_val(p, "adam_answers") or {}
+
+    def _is_truthy_flag(val) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return val > 0
+        if isinstance(val, str):
+            return val.strip().lower() in {"1", "true", "yes", "y", "t", "positive"}
+        return False
+
+    def _adam_q_true(num: int) -> bool:
+        for source in (adam, passed_adam):
+            if not isinstance(source, dict):
+                continue
+            for key in (f"adam_q{num}", f"q{num}", str(num)):
+                if key in source and _is_truthy_flag(source[key]):
+                    return True
+        return False
 
     low_energy = 1 if (
-        _get_val(adam, "adam_q2") is True
+        _adam_q_true(2)
+        or _is_truthy_flag(_get_val(passed, "low_energy_flag"))
+        or _is_truthy_flag(_get_val(passed, "fatigue"))
         or _get_val(mh, "energyLevel") in ["low", "very_low"]
         or "fatigue" in str(conds).lower()
     ) else 0
 
+    sleep_hours_raw = (
+        _get_val(passed, "sleep_hours")
+        if _get_val(passed, "sleep_hours") is not None
+        else _get_val(lifestyle, "sleepHours", _get_val(p, "sleep_hours", 7.5))
+    )
+    try:
+        sleep_hours_val = float(sleep_hours_raw if sleep_hours_raw is not None else 7.5)
+    except (ValueError, TypeError):
+        sleep_hours_val = 7.5
+
     sleep_trouble = 1 if (
-        _get_val(adam, "adam_q9") is True
+        _adam_q_true(9)
         or _get_val(mh, "sleepQuality") in ["poor", "fair", "frequently_waking"]
-        or float(_get_val(lifestyle, "sleepHours", _get_val(p, "sleep_hours", 7.5)) or 7.5) < 6.0
+        or sleep_hours_val < 6.0
     ) else 0
 
     mood_changes = _get_val(mh, "moodChanges") or []
     low_mood = 1 if (
-        _get_val(adam, "adam_q6") is True
-        or _get_val(adam, "adam_q5") is True
+        _adam_q_true(6)
+        or _adam_q_true(5)
+        or _is_truthy_flag(_get_val(passed, "mood_changes"))
         or (isinstance(mood_changes, list) and len(mood_changes) > 0)
         or "mood" in str(_get_val(mh, "moodFactors", "")).lower()
         or "depression" in str(conds).lower()
@@ -561,8 +593,12 @@ def extract_male_patient_raw_inputs(health_data: Any, passed_data: dict | None =
 
     sex_drive = str(_get_val(mh, "sexDrive", "")).strip().lower()
     low_interest_enums = {"low", "very_low", "reduced", "significantly_reduced"}
-    adam_q1 = _get_val(adam, "adam_q1")
-    low_interest = 1 if (adam_q1 is True or sex_drive in low_interest_enums) else 0
+    low_interest = 1 if (
+        _adam_q_true(1)
+        or _is_truthy_flag(_get_val(passed, "decreased_libido_flag"))
+        or _is_truthy_flag(_get_val(passed, "libido_loss"))
+        or sex_drive in low_interest_enums
+    ) else 0
 
     # Explicit medical history evaluation: Yes (1), No (0), Unsure / Unknown / Unanswered (None)
     # Never equate unanswered or unknown with No (0)
@@ -733,6 +769,16 @@ def reassess_from_current_patient_state(
     stored_tier1 = dict(current_state.get("tier_1_inputs") or {})
     stored_tier2 = dict(current_state.get("tier_2_inputs") or {})
     stored_ultrasound = dict(current_state.get("ultrasound_inputs") or {})
+    # A previously persisted active assessment is authoritative Tier 1
+    # evidence. Restore any fields missing from the clinical-state projection
+    # before Tier 2 inference, especially male age eligibility inputs.
+    active_prev = assessment_repository.get_active_assessment(
+        patient_uuid, module=module, auth_token=auth_token, clinical_state=current_state
+    )
+    if active_prev and active_prev.get("tier_1_inputs"):
+        for key, value in active_prev["tier_1_inputs"].items():
+            if key not in stored_tier1 or stored_tier1[key] is None or str(stored_tier1[key]).strip() == "":
+                stored_tier1[key] = value
 
     logger.info(
         "[TIER2_TRACE] event=clinical_state_loaded user=%s module=%s tier1_count=%d tier2_existing_count=%d",
@@ -849,7 +895,7 @@ def reassess_from_current_patient_state(
     if requested_tier is not None:
         target_tier = int(requested_tier)
     else:
-        active_prev = assessment_repository.get_active_assessment(patient_uuid, module=module, auth_token=auth_token)
+        active_prev = active_prev or assessment_repository.get_active_assessment(patient_uuid, module=module, auth_token=auth_token)
         if active_prev:
             prev_level = active_prev.get("assessment_level", "tier_1")
             if prev_level in ("tier_1_2", "tier_1_2_3"):
@@ -1119,7 +1165,9 @@ def reassess_from_current_patient_state(
     )
     res["input_hash"] = computed_hash
 
-    active_prev = assessment_repository.get_active_assessment(patient_uuid, module=module, auth_token=auth_token)
+    active_prev = assessment_repository.get_active_assessment(
+        patient_uuid, module=module, auth_token=auth_token, clinical_state=current_state
+    )
     if active_prev:
         prev_hash = active_prev.get("input_hash")
         prev_level = active_prev.get("assessment_level")

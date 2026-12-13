@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import type { ProgressiveAssessment } from '../../services/assessmentService';
 import { useAuth } from '../authentication';
 import {
@@ -20,16 +20,16 @@ export interface AdamQuestionnaireState {
   currentQuestion: number; // 1-indexed (1 to 10)
 }
 
-export type MaleActivityLevel = 'sedentary' | 'lightly_active' | 'active' | 'very_active';
-export type MaleWeightContext = 'stable' | 'recent_gain' | 'trying_to_lose';
-export type MaleMetabolicResponse = 'no' | 'yes' | 'not_sure';
-export type MaleSleepRange = 'less_6' | '6_8' | 'more_8';
+export type MaleActivityLevel = '' | 'sedentary' | 'lightly_active' | 'active' | 'very_active';
+export type MaleWeightContext = '' | 'stable' | 'recent_gain' | 'trying_to_lose';
+export type MaleMetabolicResponse = '' | 'no' | 'yes' | 'not_sure';
+export type MaleSleepRange = '' | 'less_6' | '6_8' | 'more_8';
 
 export interface MaleLifestyleState {
-  exerciseFrequency: 'none' | '1-2_days' | '3+_days';
-  fastFoodIntake: 'never' | 'occasionally' | 'frequently';
+  exerciseFrequency: '' | 'none' | '1-2_days' | '3+_days';
+  fastFoodIntake: '' | 'never' | 'occasionally' | 'frequently';
   sleepHours: number;
-  stressLevel: 'low' | 'moderate' | 'high';
+  stressLevel: '' | 'low' | 'moderate' | 'high';
   notes: string;
   activityLevel: MaleActivityLevel;
   weightContext: MaleWeightContext;
@@ -60,11 +60,11 @@ export const ADAM_QUESTIONS: { id: number; question: string; description: string
 ];
 
 const DEFAULT_BASIC_INFO: MaleBasicInfoState = {
-  age: 32,
-  heightCm: 178,
-  weightKg: 76,
-  bmi: 24.0,
-  waistCm: 86,
+  age: 0,
+  heightCm: 0,
+  weightKg: 0,
+  bmi: 0,
+  waistCm: 0,
 };
 
 const DEFAULT_ADAM: AdamQuestionnaireState = {
@@ -73,17 +73,17 @@ const DEFAULT_ADAM: AdamQuestionnaireState = {
 };
 
 const DEFAULT_LIFESTYLE: MaleLifestyleState = {
-  exerciseFrequency: '1-2_days',
-  fastFoodIntake: 'occasionally',
-  sleepHours: 7,
-  stressLevel: 'moderate',
+  exerciseFrequency: '',
+  fastFoodIntake: '',
+  sleepHours: 0,
+  stressLevel: '',
   notes: '',
-  activityLevel: 'lightly_active',
-  weightContext: 'stable',
-  diabetes: 'no',
-  highCholesterol: 'no',
-  highBloodPressure: 'no',
-  sleepRange: '6_8',
+  activityLevel: '',
+  weightContext: '',
+  diabetes: '',
+  highCholesterol: '',
+  highBloodPressure: '',
+  sleepRange: '',
 };
 
 interface MaleOnboardingContextValue {
@@ -121,12 +121,37 @@ export const MaleOnboardingProvider: React.FC<{ children: ReactNode }> = ({ chil
   const [assessmentError, setAssessmentError] = useState<string | null>(null);
   const [lastActiveScreeningRoute, setLastActiveScreeningRoute] = useState<string | null>(null);
 
-  // Restore draft state from DB / persistent storage on mount
+  const [hydrating, setHydrating] = useState(false);
+  const currentUserId = user?.id ?? null;
+  const lastUserIdRef = useRef<string | null>(currentUserId);
+  const accountChanged = lastUserIdRef.current !== currentUserId;
+
+  const resetOnboarding = useCallback(() => {
+    setBasicInfo(DEFAULT_BASIC_INFO);
+    setAdam(DEFAULT_ADAM);
+    setLifestyle(DEFAULT_LIFESTYLE);
+    setActiveAssessment(null);
+    setAssessmentError(null);
+    setIsLoadingAssessment(false);
+    setLastActiveScreeningRoute(null);
+  }, []);
+
+  // Restore draft state from DB / persistent storage on mount or account switch
   useEffect(() => {
     let isCurrent = true;
-    if (!user?.id) return;
+    const prevUserId = lastUserIdRef.current;
+    lastUserIdRef.current = currentUserId;
+    if (!currentUserId) {
+      resetOnboarding();
+      setHydrating(false);
+      return;
+    }
+    if (prevUserId && prevUserId !== currentUserId) {
+      resetOnboarding();
+    }
+    setHydrating(true);
 
-    fetchOnboardingDraft(user.id, user.accessToken)
+    fetchOnboardingDraft(currentUserId, user?.accessToken)
       .then((draft) => {
         if (!isCurrent || !draft) return;
 
@@ -162,10 +187,21 @@ export const MaleOnboardingProvider: React.FC<{ children: ReactNode }> = ({ chil
             fastFoodIntake: draft.fastFoodIntake || prev.fastFoodIntake,
           }));
         }
+        setLifestyle(prev => ({ ...prev,
+          exerciseFrequency: draft.exerciseFrequency ?? prev.exerciseFrequency,
+          stressLevel: draft.stressLevel ?? prev.stressLevel,
+          activityLevel: draft.activityLevel ?? prev.activityLevel,
+          weightContext: draft.weightContext ?? prev.weightContext,
+          diabetes: draft.diabetes ?? prev.diabetes,
+          highCholesterol: draft.highCholesterol ?? prev.highCholesterol,
+          highBloodPressure: draft.highBloodPressure ?? prev.highBloodPressure,
+          sleepRange: draft.sleepRange ?? prev.sleepRange,
+          notes: draft.notes ?? prev.notes,
+        }));
       })
       .catch((err) => {
         console.warn('[BioPulse MaleOnboarding] Draft restoration error:', err);
-      });
+      }).finally(() => { if (isCurrent) setHydrating(false); });
 
     return () => {
       isCurrent = false;
@@ -225,9 +261,10 @@ export const MaleOnboardingProvider: React.FC<{ children: ReactNode }> = ({ chil
       const next = { ...prev, ...patch };
       if (user?.id) {
         saveOnboardingStepData(user.id, user.accessToken || '', {
-          sleepHours: next.sleepHours,
-          fastFoodIntake: next.fastFoodIntake,
-          regularExercise: next.exerciseFrequency !== 'none',
+          ...next,
+          sleepHours: next.sleepHours || undefined,
+          fastFoodIntake: next.fastFoodIntake || undefined,
+          regularExercise: next.exerciseFrequency ? next.exerciseFrequency !== 'none' : undefined,
           activityLevel: next.activityLevel,
         }).catch((e) => console.warn('[MaleOnboarding] save error:', e));
       }
@@ -237,7 +274,7 @@ export const MaleOnboardingProvider: React.FC<{ children: ReactNode }> = ({ chil
 
   const saveAndCompleteOnboarding = useCallback(
     async (finalSummary?: Record<string, any>): Promise<boolean> => {
-      if (!user?.id) return true;
+      if (!user?.id || !user.accessToken) return false;
       return completeOnboardingInDb(user.id, user.accessToken || '', {
         pathway: 'male_hypogonadism',
         gender: 'male',
@@ -264,25 +301,16 @@ export const MaleOnboardingProvider: React.FC<{ children: ReactNode }> = ({ chil
     return { score: yesCount, isPositive };
   }, [adam.answers]);
 
-  const resetOnboarding = useCallback(() => {
-    setBasicInfo(DEFAULT_BASIC_INFO);
-    setAdam(DEFAULT_ADAM);
-    setLifestyle(DEFAULT_LIFESTYLE);
-    setActiveAssessment(null);
-    setAssessmentError(null);
-    setLastActiveScreeningRoute(null);
-  }, []);
-
   return (
     <MaleOnboardingContext.Provider
       value={{
-        basicInfo,
-        adam,
-        lifestyle,
-        activeAssessment,
-        isLoadingAssessment,
-        assessmentError,
-        lastActiveScreeningRoute,
+        basicInfo: accountChanged ? DEFAULT_BASIC_INFO : basicInfo,
+        adam: accountChanged ? DEFAULT_ADAM : adam,
+        lifestyle: accountChanged ? DEFAULT_LIFESTYLE : lifestyle,
+        activeAssessment: accountChanged ? null : activeAssessment,
+        isLoadingAssessment: accountChanged ? false : isLoadingAssessment,
+        assessmentError: accountChanged ? null : assessmentError,
+        lastActiveScreeningRoute: accountChanged ? null : lastActiveScreeningRoute,
         updateBasicInfo,
         setAdamAnswer,
         setAdamCurrentQuestion,

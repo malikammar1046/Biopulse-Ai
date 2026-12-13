@@ -27,6 +27,7 @@ import {
   resolveRiskBand,
   FEMALE_DEFAULT_THRESHOLD,
 } from '../services/assessmentService';
+import { clearCachedDashboardData } from '../services/dashboardService';
 
 const SYMPTOM_LABELS: Record<string, string> = {
   weight_gain: 'Weight gain',
@@ -38,7 +39,7 @@ const SYMPTOM_LABELS: Record<string, string> = {
 };
 
 function formatDisplayDate(dateIso?: string): string {
-  if (!dateIso) return '12 Mar 2025';
+  if (!dateIso) return 'Not provided';
   try {
     const parts = dateIso.split('-').map(Number);
     if (parts.length === 3) {
@@ -67,11 +68,12 @@ export default function FemaleReviewScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { user } = useAuth();
+  const { user, markOnboarded } = useAuth();
   const {
     basicInfo,
     cycleHealth,
     symptoms,
+    symptomsConfirmed,
     lifestyle,
     setActiveAssessment,
     saveAndCompleteOnboarding,
@@ -79,6 +81,7 @@ export default function FemaleReviewScreen() {
   const { updateProfile, updateScreeningAssessment, refreshAssessment } = useHealthStore();
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const bottomPad = Math.max(insets.bottom, 20);
 
   // User display name
@@ -87,16 +90,16 @@ export default function FemaleReviewScreen() {
   // Format symptoms list
   const symptomsText = useMemo(() => {
     if (!symptoms || symptoms.length === 0) {
-      return 'None reported';
+      return symptomsConfirmed ? 'None reported' : 'Not confirmed';
     }
     return symptoms
       .map((id) => SYMPTOM_LABELS[id] || id)
       .join(', ');
-  }, [symptoms]);
+  }, [symptoms, symptomsConfirmed]);
 
   // Format cycle regularity
   const regularityLabel =
-    cycleHealth.regularity === 'regular'
+    !cycleHealth.regularity ? 'Not provided' : cycleHealth.regularity === 'regular'
       ? 'Regular cycle'
       : cycleHealth.regularity === 'irregular'
       ? 'Irregular cycle'
@@ -104,7 +107,7 @@ export default function FemaleReviewScreen() {
 
   // Format missed periods
   const missedPeriodsLabel =
-    cycleHealth.missedPeriodsYear === '0'
+    !cycleHealth.missedPeriodsYear ? 'Not provided' : cycleHealth.missedPeriodsYear === '0'
       ? '0'
       : cycleHealth.missedPeriodsYear === '1-2'
       ? '1–2'
@@ -116,7 +119,7 @@ export default function FemaleReviewScreen() {
 
   // Format fast food
   const fastFoodLabel =
-    lifestyle.fastFoodIntake === 'never'
+    !lifestyle.fastFoodIntake ? 'Not provided' : lifestyle.fastFoodIntake === 'never'
       ? 'Rarely'
       : lifestyle.fastFoodIntake === 'occasionally'
       ? '1–2 times/week'
@@ -124,7 +127,7 @@ export default function FemaleReviewScreen() {
 
   // Format exercise
   const exerciseLabel =
-    lifestyle.exerciseFrequency === 'none'
+    !lifestyle.exerciseFrequency ? 'Not provided' : lifestyle.exerciseFrequency === 'none'
       ? 'None'
       : lifestyle.exerciseFrequency === '1-2_days'
       ? '1–2 times/week'
@@ -132,12 +135,21 @@ export default function FemaleReviewScreen() {
 
   // Submit assessment to backend ML service
   const handleRunScreening = async () => {
+    setValidationError(null);
+    if (!symptomsConfirmed || !lifestyle.fastFoodIntake || !lifestyle.exerciseFrequency || !lifestyle.sleepHours || !lifestyle.stressLevel || !cycleHealth.regularity || !basicInfo.pregnancyStatus) {
+      const msg = 'Visit each section and confirm your answers before screening.';
+      setValidationError(msg);
+      Alert.alert('Complete your screening', msg);
+      return;
+    }
     // 1. Strict clinical validation
     const validation = validateFemaleReviewInputs(basicInfo, cycleHealth);
     if (!validation.isValid) {
+      const msg = validation.error || 'Please provide all required health measurements before continuing.';
+      setValidationError(msg);
       Alert.alert(
         'Required Clinical Information Missing',
-        validation.error || 'Please provide all required health measurements before continuing.'
+        msg
       );
       return;
     }
@@ -156,9 +168,11 @@ export default function FemaleReviewScreen() {
 
       if (result.error || !result.data) {
         setIsSubmitting(false);
+        const msg = result.error || 'Failed to connect to the BioPulse assessment pipeline. Please check your network connection and retry.';
+        setValidationError(msg);
         Alert.alert(
           result.statusCode === 401 ? 'Session Expired' : 'Screening Notice',
-          result.error || 'Failed to connect to the BioPulse assessment pipeline. Please check your network connection and retry.',
+          msg,
           [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Retry', onPress: () => handleRunScreening() },
@@ -168,34 +182,84 @@ export default function FemaleReviewScreen() {
       }
 
       const assess = result.data;
-      const band = resolveRiskBand(
-        assess.probability,
-        assess.risk_category,
-        assess.threshold ?? FEMALE_DEFAULT_THRESHOLD,
-        0.18,
-        'female_pcos',
-        assess.summary_text
-      );
+      const isUnavailable =
+        assess.risk_category === 'unavailable' ||
+        (assess.probability === null && Boolean(assess.unavailable_reason));
 
       setActiveAssessment(assess);
-      updateScreeningAssessment({
-        probabilityPercent: assess.probability_percent ?? Math.round(assess.probability * 100),
-        riskBand: (band.label === 'Higher Likelihood' ? 'Higher Risk' : band.label === 'Intermediate Likelihood' ? 'Intermediate Risk' : 'Lower Risk') as any,
-        riskCategory: band.category,
-        tier: 1,
-        tierStatus: 'Tier 1 Complete',
-        lastAssessedDate: 'Today',
-        topFactors: (assess.explanations || []).map((exp, idx) => ({
-          id: `factor_${idx}`,
+
+      if (isUnavailable) {
+        updateScreeningAssessment({
+          assessmentId: assess.assessment_id || assess.id,
+          patientId: assess.patient_id,
+          module: assess.module || 'female_pcos',
+          probability: null,
+          probabilityPercent: 0,
+          threshold: assess.threshold,
+          riskBand: 'Clinical Guidance Only',
+          riskCategory: 'insufficient_data',
+          tier: 1,
+          tierStatus: 'Clinical Guidance Only',
+          lastAssessedDate: 'Today',
+          createdAt: assess.created_at,
+          title: assess.title,
+          unavailableReason: assess.unavailable_reason,
+          guidelineNotice: assess.guideline_notice,
+          clinicalRecommendations: assess.clinical_recommendations,
+          summaryText: assess.summary_text,
+          disclaimer: assess.disclaimer,
+          modelName: assess.model_name,
+          topFactors: [],
+          allFactors: [],
+        });
+      } else {
+        const band = resolveRiskBand(
+          assess.probability,
+          assess.risk_category,
+          assess.threshold ?? FEMALE_DEFAULT_THRESHOLD,
+          0.18,
+          'female_pcos',
+          assess.summary_text
+        );
+        const mappedFactors = (assess.explanations || []).map((exp, idx) => ({
+          id: exp.feature_key || `factor_${idx}`,
+          featureKey: exp.feature_key,
           name: exp.feature_name || exp.feature_key,
+          humanLabel: exp.human_label,
+          patientLabel: exp.patient_label,
+          patientValue: exp.patient_value,
+          impactScore: exp.impact_score,
           impactPercent: exp.explanation_share_percent || Math.round(Math.abs(exp.impact_score || 0) * 100),
+          explanationSharePercent: exp.explanation_share_percent,
+          relativeInfluence: exp.relative_influence,
           direction: (exp.direction === 'increases_risk' || exp.direction === 'positive' || exp.direction === 'higher' ? 'increases_risk' : 'decreases_risk') as any,
           explanation: exp.description || exp.patient_explanation || '',
+          patientExplanation: exp.patient_explanation,
           iconName: 'pulse',
-        })),
-      });
+        }));
 
-      await saveAndCompleteOnboarding({
+        updateScreeningAssessment({
+          assessmentId: assess.assessment_id || assess.id,
+          patientId: assess.patient_id,
+          module: assess.module || 'female_pcos',
+          probability: assess.probability,
+          probabilityPercent: assess.probability_percent ?? (assess.probability === null ? 0 : Math.round(assess.probability * 100)),
+          threshold: assess.threshold,
+          riskBand: (band.label === 'Higher Likelihood' ? 'Higher Risk' : band.label === 'Intermediate Likelihood' ? 'Intermediate Risk' : 'Lower Risk') as any,
+          riskCategory: band.category,
+          tier: 1,
+          tierStatus: 'Tier 1 Complete',
+          lastAssessedDate: 'Today',
+          createdAt: assess.created_at,
+          summaryText: assess.summary_text,
+          disclaimer: assess.disclaimer,
+          modelName: assess.model_name,
+          topFactors: mappedFactors.slice(0, 3),
+          allFactors: mappedFactors,
+        });
+      }
+
+      const onboardingSaved = await saveAndCompleteOnboarding({
         heightCm: basicInfo.heightCm,
         weightKg: basicInfo.weightKg,
         dateOfBirth: basicInfo.dateOfBirth,
@@ -203,13 +267,18 @@ export default function FemaleReviewScreen() {
         pregnancyStatus: basicInfo.pregnancyStatus === 'currently_pregnant' ? 'Currently Pregnant' : 'Not Pregnant',
       });
 
-      updateProfile({
+      if (!onboardingSaved) throw new Error('Your screening result was saved, but profile completion failed. Please retry.');
+      await updateProfile({
         heightCm: basicInfo.heightCm,
         weightKg: basicInfo.weightKg,
         dateOfBirth: basicInfo.dateOfBirth,
         age: basicInfo.age,
         isOnboarded: true,
       });
+      markOnboarded();
+      if (user?.id) {
+        await clearCachedDashboardData(user.id).catch(() => {});
+      }
 
       refreshAssessment().catch(() => {});
 
@@ -218,10 +287,9 @@ export default function FemaleReviewScreen() {
       router.push('/female-screening-result');
     } catch (err: any) {
       setIsSubmitting(false);
-      Alert.alert(
-        'Assessment Error',
-        err?.message || 'An unexpected error occurred while communicating with the BioPulse assessment service. Please retry.'
-      );
+      const msg = err?.message || 'An unexpected error occurred while communicating with the BioPulse assessment service. Please retry.';
+      setValidationError(msg);
+      Alert.alert('Assessment Error', msg);
     }
   };
 
@@ -274,7 +342,7 @@ export default function FemaleReviewScreen() {
                 Height: {basicInfo.heightCm} cm • Weight: {basicInfo.weightKg} kg
               </Text>
               <Text style={styles.bodyDetail}>
-                BMI: {basicInfo.bmi} (Overweight)
+                BMI: {basicInfo.bmi || 'Not provided'} {basicInfo.bmi > 0 ? `(${basicInfo.bmi < 18.5 ? 'Underweight' : basicInfo.bmi < 25 ? 'Normal range' : basicInfo.bmi < 30 ? 'Overweight' : 'Obese'})` : ''}
               </Text>
             </View>
           </View>
@@ -340,10 +408,10 @@ export default function FemaleReviewScreen() {
               <Text style={styles.bodyDetail}>Fast food: {fastFoodLabel}</Text>
               <Text style={styles.bodyDetail}>Exercise: {exerciseLabel}</Text>
               <Text style={styles.bodyDetail}>
-                Sleep: {lifestyle.sleepHours || 7} hrs • Stress: {lifestyle.stressLevel ? lifestyle.stressLevel.charAt(0).toUpperCase() + lifestyle.stressLevel.slice(1) : 'Moderate'}
+                Sleep: {lifestyle.sleepHours || 'Not provided'} hrs • Stress: {lifestyle.stressLevel ? lifestyle.stressLevel.charAt(0).toUpperCase() + lifestyle.stressLevel.slice(1) : 'Not provided'}
               </Text>
               <Text style={styles.bodyDetail}>
-                Water: 1.6 L • Smoking: No • Alcohol: Rarely
+                Water: {lifestyle.waterIntake || 'Not logged'} • Smoking: {lifestyle.smokingStatus || 'Not logged'} • Alcohol: {lifestyle.alcoholIntake || 'Not logged'}
               </Text>
             </View>
           </View>
@@ -363,6 +431,11 @@ export default function FemaleReviewScreen() {
 
           {/* Primary Action Button */}
           <View style={styles.ctaWrapper}>
+            {validationError && (
+              <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{validationError}</Text>
+              </View>
+            )}
             <BioPulseButton
               title="Run Screening"
               variant="female"

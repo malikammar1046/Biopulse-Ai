@@ -91,87 +91,25 @@ test('Req 1: Official multicolor Google logo and robust OAuth deep linking', () 
 // ============================================================================
 // REQUIREMENT 2: MORE > NUTRITION AND MEALS PARITY
 // ============================================================================
-test('Req 2: More menu exposes View Meal Plans and meal-plan.tsx has controlled cuisine selector', () => {
-  const moreContent = readMobileFile('app/(app)/more.tsx');
-  assert.ok(
-    moreContent.includes('View Meal Plans') && moreContent.includes('/(app)/meal-plan'),
-    'more.tsx must contain a functional View Meal Plans route pointing to /(app)/meal-plan'
-  );
-
-  const mealPlanContent = readMobileFile('app/(app)/meal-plan.tsx');
-  assert.ok(
-    mealPlanContent.includes('south_asian') &&
-    mealPlanContent.includes('vegetarian') &&
-    mealPlanContent.includes('low_cost') &&
-    mealPlanContent.includes('high_protein'),
-    'meal-plan.tsx must support controlled cuisine filters'
-  );
-  assert.ok(
-    mealPlanContent.includes('handleCuisineToggle') || mealPlanContent.includes('handleSaveFilterPreference'),
-    'meal-plan.tsx must provide controlled cuisine toggle handler'
-  );
-  assert.ok(
-    mealPlanContent.includes('handleMealPress') || mealPlanContent.includes('addMeal'),
-    'meal-plan.tsx must provide 1-tap recipe logging connected to useHealthStore.addMeal'
-  );
-
-  const nutritionServiceContent = readMobileFile('services/nutritionService.ts');
-  assert.ok(
-    nutritionServiceContent.includes('getPreferences') &&
-    nutritionServiceContent.includes('updatePreferences') &&
-    nutritionServiceContent.includes('generateWeeklyPlan'),
-    'nutritionService must provide typed preference management and weekly plan endpoints'
-  );
+test('Req 2: Meal plans use personalized pillars and preserve manual food diary access', () => {
+  const more = readMobileFile('app/(app)/more.tsx');
+  assert.ok(more.includes('/(app)/meal-plan'));
+  const meal = readMobileFile('app/(app)/meal-plan.tsx');
+  assert.ok(meal.includes('useRecommendations(true)'));
+  assert.ok(meal.includes('nutrition.meal_concepts') && meal.includes('nutrition.daily_meals'));
+  assert.ok(meal.includes('/(app)/nutrition'));
+  assert.ok(!meal.includes('CLINICAL_MEAL_CATALOG'));
+  const diary = readMobileFile('app/(app)/nutrition.tsx');
+  assert.ok(diary.includes('addMeal'));
 });
 
-// ============================================================================
-// REQUIREMENT 3: EXERCISE AND MOVEMENT PATHWAY PARITY
-// ============================================================================
-test('Req 3: Movement screen provides female cramps/PCOS & male metabolic routines with safety notices', () => {
-  const movementContent = readMobileFile('app/(app)/movement.tsx');
-
-  // Verify Female Pathway Routines
-  assert.ok(
-    movementContent.includes('Pelvic & Lower Back Release') || movementContent.includes('f_cramps_pelvic'),
-    'Female pathway must include menstrual cramps relief routine'
-  );
-  assert.ok(
-    movementContent.includes('Mindful Fresh Air Walk') || movementContent.includes('f_period_walk'),
-    'Female pathway must include gentle walk during period'
-  );
-  assert.ok(
-    movementContent.includes('Low-Impact Slow Strength & Stability') || movementContent.includes('f_pcos_strength'),
-    'Female pathway must include PCOS low-impact strength'
-  );
-
-  // Verify Male Pathway Routines
-  assert.ok(
-    movementContent.includes('Full Body Functional Strength') || movementContent.includes('m_functional_strength'),
-    'Male pathway must include functional strength routine'
-  );
-  assert.ok(
-    movementContent.includes('Zone-2 Brisk Aerobic Power Walk') || movementContent.includes('m_zone2_walk'),
-    'Male pathway must include Zone-2 aerobic conditioning'
-  );
-  assert.ok(
-    movementContent.includes('Postural Alignment & Decompression') || movementContent.includes('m_postural_decompression'),
-    'Male pathway must include postural decompression routine'
-  );
-
-  // Verify clinical disclaimer and instructions
-  assert.ok(
-    movementContent.includes('does not replace medical care') ||
-    movementContent.includes('Clinical Rationale & Hormone Balance'),
-    'Clinical rationale and medical guidance must be rendered'
-  );
-
-  // Verify persistent connection to public.fitness_logs
-  assert.ok(
-    movementContent.includes('logActivity') &&
-    movementContent.includes('deleteActivityLog') &&
-    movementContent.includes('loadMovementData'),
-    'movement.tsx must connect to store actions for real fitness_logs CRUD'
-  );
+test('Req 3: Movement uses personalized backend fitness and preserves real tracking', () => {
+  const movement = readMobileFile('app/(app)/movement.tsx');
+  assert.ok(movement.includes('<MovementRecommendations'));
+  assert.ok(!movement.includes('FEMALE_ROUTINES') && !movement.includes('MALE_ROUTINES'));
+  assert.ok(movement.includes('logActivity') && movement.includes('deleteActivityLog') && movement.includes('loadMovementData'));
+  const pillars = readMobileFile('components/recommendations/RecommendationContent.tsx');
+  assert.ok(pillars.includes('weekly_schedule') && pillars.includes('SafetyNotices') && pillars.includes('recovery_guidance'));
 });
 
 // ============================================================================

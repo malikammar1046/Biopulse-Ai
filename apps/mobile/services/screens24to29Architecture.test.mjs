@@ -73,15 +73,13 @@ test('Screen 26: Nutrition Log validates macro breakdown and non-overwhelming lo
   assert.ok(content.includes('Add Meal'), 'Must include Add Meal CTA');
 });
 
-test('Screen 27: Meal Plan validates Pakistani/South Asian, Vegetarian, Low-Cost options', () => {
+test('Screen 27: Meal plans separate rule-based concepts, saved plans and manual meals', () => {
   const content = fs.readFileSync(mealPlanFile, 'utf8');
-
-  assert.ok(content.includes('South Asian'), 'Must include South Asian / Pakistani cuisine filter');
-  assert.ok(content.includes('Vegetarian'), 'Must include Vegetarian filter');
-  assert.ok(content.includes('Low-cost'), 'Must include Low-cost filter');
-  assert.ok(content.includes('Breakfast') && content.includes('Lunch') && content.includes('Dinner') && content.includes('Snacks'),
-    'Must include 4 primary meal slots');
-  assert.ok(content.includes('Personalized for your goals'), 'Must have personalization heading');
+  assert.ok(content.includes('Rule-based meal concepts'));
+  assert.ok(content.includes('Saved optional 7-day plan'));
+  assert.ok(content.includes('Manually logged meals'));
+  assert.ok(content.includes('key_ingredients') && content.includes('est_calories'));
+  assert.ok(content.includes("'breakfast', 'lunch', 'dinner', 'snack'"));
 });
 
 test('Screen 28: Water Log validates simple 1.6 / 2.5 L gauge and quick increments', () => {
@@ -104,6 +102,6 @@ test('Screen 29: Exercise / Movement validates non-gym focus, weekly trends, and
   assert.ok(content.includes('Walking'), 'Must recommend Walking');
   assert.ok(content.includes('Light Strength'), 'Must recommend Light Strength');
   assert.ok(content.includes('Stretching'), 'Must recommend Stretching');
-  assert.ok(content.includes('insulin sensitivity'), 'Must focus on insulin sensitivity / PCOS health');
+  assert.ok(content.includes('MovementRecommendations'), 'Personalized movement guidance must come from the backend');
   assert.ok(content.includes('Log Activity'), 'Must have Log Activity CTA');
 });

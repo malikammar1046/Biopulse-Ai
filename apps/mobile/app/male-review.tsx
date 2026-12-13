@@ -18,6 +18,7 @@ import { BioPulseBackground } from '../components/common/BioPulseBackground';
 import { BioPulseButton } from '../components/common/BioPulseButton';
 import { MaleOnboardingHeader } from '../components/onboarding/MaleOnboardingHeader';
 import { useMaleOnboarding } from '../features/onboarding';
+import { useAuth } from '../features/authentication';
 import { useHealthStore } from '../store';
 import {
   submitMaleTier1AssessmentWithStatus,
@@ -25,7 +26,9 @@ import {
   validateMaleReviewInputs,
   resolveRiskBand,
   MALE_DEFAULT_THRESHOLD,
+  MALE_LOWER_CUTOFF,
 } from '../services/assessmentService';
+import { clearCachedDashboardData } from '../services/dashboardService';
 
 /**
  * SCREEN 16 — MALE REVIEW
@@ -55,9 +58,11 @@ export default function MaleReviewScreen() {
     setAssessmentError,
     saveAndCompleteOnboarding,
   } = useMaleOnboarding();
+  const { user, markOnboarded } = useAuth();
   const { updateProfile, updateScreeningAssessment, refreshAssessment } = useHealthStore();
 
   const [submitting, setSubmitting] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const answeredCount = useMemo(() => {
     return Object.keys(adam.answers).length;
@@ -68,8 +73,9 @@ export default function MaleReviewScreen() {
   }, [calculateAdamScore]);
 
   // BMI Category calculation
-  const bmiVal = basicInfo.bmi || 24.0;
+  const bmiVal = basicInfo.bmi || 0;
   const { bmiCategory, bmiBadgeBg, bmiColor } = useMemo(() => {
+    if (!bmiVal) return { bmiCategory: 'Not provided', bmiBadgeBg: '#F1F5F9', bmiColor: '#64748B' };
     if (bmiVal < 18.5) {
       return { bmiCategory: 'Underweight', bmiBadgeBg: '#EFF6FF', bmiColor: '#3B82F6' };
     } else if (bmiVal < 25.0) {
@@ -90,8 +96,8 @@ export default function MaleReviewScreen() {
       case 'very_active':
         return 'Very Active (5+ days/week)';
       case 'lightly_active':
-      default:
         return 'Lightly Active (1–2 days/week)';
+      default: return 'Not provided';
     }
   }, [lifestyle.activityLevel]);
 
@@ -102,15 +108,15 @@ export default function MaleReviewScreen() {
       case 'trying_to_lose':
         return 'Trying to lose weight';
       case 'stable':
-      default:
         return 'Stable';
+      default: return 'Not provided';
     }
   }, [lifestyle.weightContext]);
 
   const metabolicLabel = (val?: string) => {
     if (val === 'yes') return 'Yes';
     if (val === 'not_sure') return 'Not sure';
-    return 'No';
+    return val === 'no' ? 'No' : 'Not provided';
   };
 
   const sleepLabel = useMemo(() => {
@@ -120,8 +126,8 @@ export default function MaleReviewScreen() {
       case 'more_8':
         return '> 8 hours';
       case '6_8':
-      default:
         return '6–8 hours';
+      default: return 'Not provided';
     }
   }, [lifestyle.sleepRange]);
 
@@ -133,12 +139,21 @@ export default function MaleReviewScreen() {
   );
 
   const handleRunScreening = useCallback(async () => {
+    setValidationError(null);
+    if (!lifestyle.activityLevel || !lifestyle.diabetes || !lifestyle.highCholesterol || !lifestyle.highBloodPressure || !lifestyle.sleepRange) {
+      const msg = 'Confirm your lifestyle and metabolic responses before screening.';
+      setValidationError(msg);
+      Alert.alert('Complete your screening', msg);
+      return;
+    }
     // 1. Strict clinical validation
     const validation = validateMaleReviewInputs(basicInfo, adam);
     if (!validation.isValid) {
+      const msg = validation.error || 'Please provide all required health measurements before continuing.';
+      setValidationError(msg);
       Alert.alert(
         'Required Clinical Information Missing',
-        validation.error || 'Please provide all required health measurements before continuing.'
+        msg
       );
       return;
     }
@@ -155,10 +170,12 @@ export default function MaleReviewScreen() {
       if (res.error || !res.data) {
         setSubmitting(false);
         setIsLoadingAssessment(false);
+        const msg = res.error || 'Failed to connect to the BioPulse assessment pipeline. Please check your network connection and retry.';
         setAssessmentError(res.error);
+        setValidationError(msg);
         Alert.alert(
           res.statusCode === 401 ? 'Session Expired' : 'Screening Notice',
-          res.error || 'Failed to connect to the BioPulse assessment pipeline. Please check your network connection and retry.',
+          msg,
           [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Retry', onPress: () => handleRunScreening() },
@@ -168,53 +185,110 @@ export default function MaleReviewScreen() {
       }
 
       const assess = res.data;
-      const band = resolveRiskBand(
-        assess.probability,
-        assess.risk_category,
-        assess.threshold ?? MALE_DEFAULT_THRESHOLD,
-        0.1808,
-        'male_hypogonadism',
-        assess.summary_text
-      );
+      const isUnavailable =
+        assess.risk_category === 'unavailable' ||
+        (assess.probability === null && Boolean(assess.unavailable_reason));
 
       setActiveAssessment(assess);
-      updateScreeningAssessment({
-        probabilityPercent: assess.probability_percent ?? Math.round(assess.probability * 100),
-        riskBand: (band.label === 'Higher Likelihood' ? 'Higher Risk' : band.label === 'Intermediate Likelihood' ? 'Intermediate Risk' : 'Lower Risk') as any,
-        riskCategory: band.category,
-        tier: 1,
-        tierStatus: 'Tier 1 Complete',
-        lastAssessedDate: 'Today',
-        topFactors: (assess.explanations || []).map((exp, idx) => ({
-          id: `factor_${idx}`,
+
+      if (isUnavailable) {
+        updateScreeningAssessment({
+          assessmentId: assess.assessment_id || assess.id,
+          patientId: assess.patient_id,
+          module: assess.module || 'male_hypogonadism',
+          probability: null,
+          probabilityPercent: 0,
+          threshold: assess.threshold,
+          riskBand: 'Clinical Guidance Only',
+          riskCategory: 'insufficient_data',
+          tier: 1,
+          tierStatus: 'Clinical Guidance Only',
+          lastAssessedDate: 'Today',
+          createdAt: assess.created_at,
+          title: assess.title,
+          unavailableReason: assess.unavailable_reason,
+          guidelineNotice: assess.guideline_notice,
+          clinicalRecommendations: assess.clinical_recommendations,
+          summaryText: assess.summary_text,
+          disclaimer: assess.disclaimer,
+          modelName: assess.model_name,
+          topFactors: [],
+          allFactors: [],
+        });
+      } else {
+        const band = resolveRiskBand(
+          assess.probability,
+          assess.risk_category,
+          assess.threshold ?? MALE_DEFAULT_THRESHOLD,
+          MALE_LOWER_CUTOFF,
+          'male_hypogonadism',
+          assess.summary_text
+        );
+        const mappedFactors = (assess.explanations || []).map((exp, idx) => ({
+          id: exp.feature_key || `factor_${idx}`,
+          featureKey: exp.feature_key,
           name: exp.feature_name || exp.feature_key,
+          humanLabel: exp.human_label,
+          patientLabel: exp.patient_label,
+          patientValue: exp.patient_value,
+          impactScore: exp.impact_score,
           impactPercent: exp.explanation_share_percent || Math.round(Math.abs(exp.impact_score || 0) * 100),
+          explanationSharePercent: exp.explanation_share_percent,
+          relativeInfluence: exp.relative_influence,
           direction: (exp.direction === 'increases_risk' || exp.direction === 'positive' || exp.direction === 'higher' ? 'increases_risk' : 'decreases_risk') as any,
           explanation: exp.description || exp.patient_explanation || '',
+          patientExplanation: exp.patient_explanation,
           iconName: 'pulse',
-        })),
-      });
+        }));
 
-      await saveAndCompleteOnboarding({
+        updateScreeningAssessment({
+          assessmentId: assess.assessment_id || assess.id,
+          patientId: assess.patient_id,
+          module: assess.module || 'male_hypogonadism',
+          probability: assess.probability,
+          probabilityPercent: assess.probability_percent ?? (assess.probability === null ? 0 : Math.round(assess.probability * 100)),
+          threshold: assess.threshold,
+          riskBand: (band.label === 'Higher Likelihood' ? 'Higher Risk' : band.label === 'Intermediate Likelihood' ? 'Intermediate Risk' : 'Lower Risk') as any,
+          riskCategory: band.category,
+          tier: 1,
+          tierStatus: 'Tier 1 Complete',
+          lastAssessedDate: 'Today',
+          createdAt: assess.created_at,
+          summaryText: assess.summary_text,
+          disclaimer: assess.disclaimer,
+          modelName: assess.model_name,
+          topFactors: mappedFactors.slice(0, 3),
+          allFactors: mappedFactors,
+        });
+      }
+
+      const onboardingSaved = await saveAndCompleteOnboarding({
         age: basicInfo.age,
         heightCm: basicInfo.heightCm,
         weightKg: basicInfo.weightKg,
         waistCm: basicInfo.waistCm,
       });
 
-      updateProfile({
+      if (!onboardingSaved) throw new Error('Your screening result was saved, but profile completion failed. Please retry.');
+      await updateProfile({
         age: basicInfo.age,
         heightCm: basicInfo.heightCm,
         weightKg: basicInfo.weightKg,
         waistCm: basicInfo.waistCm,
         isOnboarded: true,
       });
+      markOnboarded();
+      if (user?.id) {
+        await clearCachedDashboardData(user.id).catch(() => {});
+      }
 
       refreshAssessment().catch(() => {});
 
       router.push('/male-screening-result');
     } catch (err: any) {
-      Alert.alert('Assessment Error', err?.message || 'An unexpected error occurred during screening.');
+      const msg = err?.message || 'An unexpected error occurred during screening.';
+      setValidationError(msg);
+      Alert.alert('Assessment Error', msg);
     } finally {
       setSubmitting(false);
       setIsLoadingAssessment(false);
@@ -223,11 +297,13 @@ export default function MaleReviewScreen() {
     basicInfo,
     adam,
     lifestyle,
+    user?.id,
     setActiveAssessment,
     setIsLoadingAssessment,
     setAssessmentError,
     saveAndCompleteOnboarding,
     updateProfile,
+    markOnboarded,
     updateScreeningAssessment,
     refreshAssessment,
     router,
@@ -283,25 +359,25 @@ export default function MaleReviewScreen() {
             <View style={styles.cardBody}>
               <View style={styles.dataRow}>
                 <Text style={styles.dataLabel}>Age</Text>
-                <Text style={styles.dataValue}>{basicInfo.age || 32} years</Text>
+                <Text style={styles.dataValue}>{basicInfo.age || 'Not provided'} years</Text>
               </View>
               <View style={styles.dataRow}>
                 <Text style={styles.dataLabel}>Height</Text>
-                <Text style={styles.dataValue}>{basicInfo.heightCm || 178} cm</Text>
+                <Text style={styles.dataValue}>{basicInfo.heightCm || 'Not provided'} cm</Text>
               </View>
               <View style={styles.dataRow}>
                 <Text style={styles.dataLabel}>Weight</Text>
-                <Text style={styles.dataValue}>{basicInfo.weightKg || 76} kg</Text>
+                <Text style={styles.dataValue}>{basicInfo.weightKg || 'Not provided'} kg</Text>
               </View>
               <View style={styles.dataRow}>
                 <Text style={styles.dataLabel}>Waist Circumference</Text>
-                <Text style={styles.dataValue}>{basicInfo.waistCm || 86} cm</Text>
+                <Text style={styles.dataValue}>{basicInfo.waistCm || 'Not provided'} cm</Text>
               </View>
               <View style={[styles.dataRow, { borderBottomWidth: 0, paddingBottom: 0 }]}>
                 <Text style={styles.dataLabel}>BMI</Text>
                 <View style={styles.bmiValueRow}>
                   <Text style={[styles.dataValue, { marginRight: 8 }]}>
-                    {(basicInfo.bmi || 24.0).toFixed(1)}
+                    {(basicInfo.bmi || 0).toFixed(1)}
                   </Text>
                   <View style={[styles.bmiBadge, { backgroundColor: bmiBadgeBg }]}>
                     <Text style={[styles.bmiBadgeText, { color: bmiColor }]}>
@@ -335,7 +411,7 @@ export default function MaleReviewScreen() {
 
             <View style={styles.cardBody}>
               <Text style={styles.adamCompletedText}>
-                Completed {answeredCount > 0 ? answeredCount : 10} of 10 questions
+                Completed {answeredCount} of 10 questions
               </Text>
               <Text style={styles.adamResponsesSub}>
                 {positiveCount} positive response{positiveCount !== 1 ? 's' : ''}
@@ -402,6 +478,11 @@ export default function MaleReviewScreen() {
 
           {/* Primary Action Button: Run Screening */}
           <View style={styles.ctaWrapper}>
+            {validationError && (
+              <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{validationError}</Text>
+              </View>
+            )}
             <Pressable
               onPress={handleRunScreening}
               disabled={submitting}

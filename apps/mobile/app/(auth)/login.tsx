@@ -18,12 +18,13 @@ export default function LoginRoute() {
 
   // 1. Successful Authentication handler
   const handleLoginSuccess = useCallback((user: UserProfile) => {
-    // If the user already has a designated pathway, route directly to the health dashboard.
-    // Otherwise, transition to pathway selection to ensure tailored clinical telemetry.
-    if (user.pathway) {
-      router.replace('/(app)');
-    } else {
+    if (!user.pathway) {
       router.replace('/pathway-selection');
+    } else if (user.isOnboarded === false) {
+      const isMale = user.pathway === 'male' || user.pathway === 'male_hypogonadism';
+      router.replace(isMale ? '/male-basic-info' : '/female-basic-info');
+    } else {
+      router.replace('/(app)');
     }
   }, [router]);
 

@@ -18,6 +18,7 @@ import { BioPulseColors } from '../../constants/Colors';
 import { BioPulseBackground } from '../common/BioPulseBackground';
 import { BioPulseBottomNav, BOTTOM_NAV_HEIGHT } from '../navigation';
 import { useDashboardData } from '../../hooks/useDashboardData';
+import { useHealthStore } from '../../store/healthStore';
 
 export interface FemaleDashboardOverviewProps {
   onNotificationPress?: () => void;
@@ -43,6 +44,7 @@ export const FemaleDashboardOverview: React.FC<FemaleDashboardOverviewProps> = (
   const { width } = useWindowDimensions();
 
   const { state, data, error, isRefreshing, refresh, retry } = useDashboardData('female');
+  const { screening } = useHealthStore();
 
   const [medTaken, setMedTaken] = useState(false);
 
@@ -81,13 +83,29 @@ export const FemaleDashboardOverview: React.FC<FemaleDashboardOverviewProps> = (
     }
   };
 
-  // 1. Assessment derived state
+  // 1. Assessment derived state (falls back seamlessly to immediate post-onboarding HealthStore screening)
   const assessment = data?.assessment;
-  const hasAssessment = Boolean(assessment && assessment.hasAssessment);
-  const probability = assessment?.probabilityPercent ?? null;
-  const riskLabel = assessment?.riskLabel ?? 'Not Screened';
-  const tierNumber = assessment?.tier ?? 1;
-  const lastAssessedDate = assessment?.lastAssessedDate ?? 'Not assessed yet';
+  const storeHasAssessment = Boolean(
+    screening.tierStatus !== 'Not Assessed' &&
+      (typeof screening.probabilityPercent === 'number' || typeof screening.probability === 'number')
+  );
+  const hasAssessment = Boolean((assessment && assessment.hasAssessment) || storeHasAssessment);
+  const probability = assessment?.hasAssessment
+    ? assessment.probabilityPercent ?? null
+    : storeHasAssessment
+    ? screening.probabilityPercent ?? (typeof screening.probability === 'number' ? Math.round(screening.probability * 100) : null)
+    : null;
+  const riskLabel = assessment?.hasAssessment
+    ? assessment.riskLabel ?? 'Lower Risk'
+    : storeHasAssessment
+    ? screening.riskBand || 'Lower Risk'
+    : 'Not Screened';
+  const tierNumber = assessment?.hasAssessment ? assessment.tier ?? 1 : storeHasAssessment ? screening.tier || 1 : 1;
+  const lastAssessedDate = assessment?.hasAssessment
+    ? assessment.lastAssessedDate ?? 'Recent'
+    : storeHasAssessment
+    ? screening.lastAssessedDate || 'Today'
+    : 'Not assessed yet';
 
   // 2. Cycle derived state
   const cycle = data?.cycle;

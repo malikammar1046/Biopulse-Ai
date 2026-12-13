@@ -31,13 +31,22 @@ import {
 
 export interface DashboardAssessmentSummary {
   hasAssessment: boolean;
+  assessmentId?: string;
+  patientId?: string;
+  module?: 'female_pcos' | 'male_hypogonadism';
+  probability?: number | null;
   probabilityPercent: number | null;
+  threshold?: number;
   riskCategory: 'lower' | 'intermediate' | 'higher' | null;
   riskLabel: string | null;
   tier: number;
   tierStatus: string;
   lastAssessedDate: string | null;
+  createdAt?: string;
+  summaryText?: string;
+  disclaimer?: string;
   topFactors: ScreeningFactor[];
+  allFactors?: ScreeningFactor[];
   modelName?: string;
   isNonDiagnostic: boolean;
 }
@@ -275,7 +284,11 @@ export async function fetchAuthoritativeAssessment(
 
   if (!userId || !token) return emptyAssessment;
 
-  const moduleName = pathway === 'male' || pathway === 'male_hypogonadism' ? 'male_hypogonadism' : 'female_pcos';
+  const isMale = pathway === 'male' || pathway === 'male_hypogonadism';
+  const isFemale = pathway === 'female' || pathway === 'female_pcos';
+  if (!isMale && !isFemale) return emptyAssessment;
+
+  const moduleName = isMale ? 'male_hypogonadism' : 'female_pcos';
 
   // 1. Try Django active assessment endpoint first
   try {
@@ -289,32 +302,56 @@ export async function fetchAuthoritativeAssessment(
 
     if (djangoRes.ok) {
       const data = await djangoRes.json();
-      if (data && data.has_assessment !== false && data.assessment_level) {
-        const prob = Math.round(Number(data.probability_percent || data.probability * 100) || 0);
+      const isUnavailable = data?.risk_category === 'unavailable' || (data?.probability === null && data?.probability_percent === null);
+      if (data && data.has_assessment !== false && data.assessment_level && !isUnavailable) {
+        const rawProb = typeof data.probability === 'number'
+          ? data.probability
+          : typeof data.probability_percent === 'number'
+          ? data.probability_percent / 100
+          : null;
+        const prob = typeof data.probability_percent === 'number'
+          ? Math.round(data.probability_percent)
+          : Math.round(Number(data.probability_percent || data.probability * 100) || 0);
         const riskCat = (data.risk_category || 'lower').toLowerCase() as 'lower' | 'intermediate' | 'higher';
         const riskLabel = riskCat === 'higher' ? 'Higher Risk' : riskCat === 'intermediate' ? 'Intermediate Risk' : 'Lower Risk';
 
         const rawFactors = Array.isArray(data.explanations) ? data.explanations : [];
-        const topFactors: ScreeningFactor[] = rawFactors.slice(0, 3).map((f: any, idx: number) => ({
+        const mapFactor = (f: any, idx: number): ScreeningFactor => ({
           id: f.feature_key || `factor_${idx}`,
+          featureKey: f.feature_key,
           name: f.feature_name || f.patient_label || 'Clinical Factor',
-          impactPercent: Math.round(Math.abs(Number(f.impact_score || 0)) * 100) || 10,
+          impactPercent: f.explanation_share_percent || Math.round(Math.abs(Number(f.impact_score || 0)) * 100) || 10,
           direction: f.direction === 'increases_risk' || f.direction === 'positive' ? 'increases_risk' : 'decreases_risk',
           explanation: f.description || f.patient_explanation || 'Observed risk feature.',
           iconName: 'pulse-outline',
-        }));
+        });
+        const topFactors: ScreeningFactor[] = rawFactors.slice(0, 3).map(mapFactor);
+        const mappedFactors: ScreeningFactor[] = rawFactors.map(mapFactor);
 
-        const tierCount = Array.isArray(data.tiers_included) ? data.tiers_included.length : 1;
+        const tierCount = Array.isArray(data.tiers_included)
+          ? data.tiers_included.length
+          : data.assessment_level === 'tier_2' || data.assessment_level === 'multimodal'
+          ? 2
+          : 1;
 
         return {
-          hasAssessment: true,
+          hasAssessment: rawProb !== null || typeof data.probability_percent === 'number',
+          assessmentId: data.assessment_id || data.id,
+          patientId: data.patient_id,
+          module: (data.module || moduleName) as 'female_pcos' | 'male_hypogonadism',
+          probability: rawProb,
           probabilityPercent: prob,
+          threshold: typeof data.threshold === 'number' ? data.threshold : undefined,
           riskCategory: riskCat,
           riskLabel,
           tier: tierCount,
           tierStatus: `Tier ${tierCount} Complete`,
           lastAssessedDate: data.created_at ? new Date(data.created_at).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent',
+          createdAt: data.created_at,
+          summaryText: data.summary_text || data.patient_summary,
+          disclaimer: data.disclaimer,
           topFactors,
+          allFactors: mappedFactors,
           modelName: data.model_name || 'BioPulse AI Ensemble',
           isNonDiagnostic: true,
         };
@@ -327,7 +364,7 @@ export async function fetchAuthoritativeAssessment(
   // 2. Fallback to Supabase screening_assessments table
   try {
     const supaRes = await fetch(
-      `${SUPABASE_URL}/rest/v1/screening_assessments?user_id=eq.${userId}&module=eq.${moduleName}&order=created_at.desc&limit=1`,
+      `${SUPABASE_URL}/rest/v1/screening_assessments?user_id=eq.${userId}&module=eq.${moduleName}&is_active=eq.true&order=created_at.desc&limit=1`,
       {
         method: 'GET',
         headers: getSupabaseHeaders(token),
@@ -338,34 +375,55 @@ export async function fetchAuthoritativeAssessment(
       const rows = await supaRes.json();
       if (Array.isArray(rows) && rows.length > 0) {
         const row = rows[0];
-        const prob = Math.round(Number(row.probability_percent || row.probability * 100) || 0);
-        const riskCat = (row.risk_category || 'lower').toLowerCase() as 'lower' | 'intermediate' | 'higher';
-        const riskLabel = row.risk_label || (riskCat === 'higher' ? 'Higher Risk' : riskCat === 'intermediate' ? 'Intermediate Risk' : 'Lower Risk');
+        const isUnavailable = row?.risk_category === 'unavailable' || (row?.probability === null && row?.probability_percent === null);
+        if (!isUnavailable) {
+          const rawProb = typeof row.probability === 'number'
+            ? row.probability
+            : typeof row.probability_percent === 'number'
+            ? row.probability_percent / 100
+            : null;
+          const prob = typeof row.probability_percent === 'number'
+            ? Math.round(row.probability_percent)
+            : rawProb !== null
+            ? Math.round(rawProb * 100)
+            : null;
+          const riskCat = (row.risk_category || 'lower').toLowerCase() as 'lower' | 'intermediate' | 'higher';
+          const riskLabel = row.risk_label || (riskCat === 'higher' ? 'Higher Risk' : riskCat === 'intermediate' ? 'Intermediate Risk' : 'Lower Risk');
 
-        const rawFactors = Array.isArray(row.explanations) ? row.explanations : [];
-        const topFactors: ScreeningFactor[] = rawFactors.slice(0, 3).map((f: any, idx: number) => ({
-          id: f.feature_key || `factor_${idx}`,
-          name: f.feature_name || f.patient_label || 'Clinical Factor',
-          impactPercent: Math.round(Math.abs(Number(f.impact_score || 0)) * 100) || 10,
-          direction: f.direction === 'increases_risk' || f.direction === 'positive' ? 'increases_risk' : 'decreases_risk',
-          explanation: f.description || f.patient_explanation || 'Observed risk feature.',
-          iconName: 'pulse-outline',
-        }));
+          const rawFactors = Array.isArray(row.explanations) ? row.explanations : [];
+          const mappedFactors: ScreeningFactor[] = rawFactors.map((f: any, idx: number) => ({
+            id: f.feature_key || `factor_${idx}`,
+            name: f.feature_name || f.patient_label || 'Clinical Factor',
+            impactPercent: f.explanation_share_percent || Math.round(Math.abs(Number(f.impact_score || 0)) * 100) || 10,
+            direction: f.direction === 'increases_risk' || f.direction === 'positive' ? 'increases_risk' : 'decreases_risk',
+            explanation: f.description || f.patient_explanation || 'Observed risk feature.',
+            iconName: 'pulse-outline',
+          }));
 
-        const tierCount = Array.isArray(row.tiers_included) ? row.tiers_included.length : 1;
+          const tierCount = Array.isArray(row.tiers_included) ? row.tiers_included.length : 1;
 
-        return {
-          hasAssessment: true,
-          probabilityPercent: prob,
-          riskCategory: riskCat,
-          riskLabel,
-          tier: tierCount,
-          tierStatus: `Tier ${tierCount} Complete`,
-          lastAssessedDate: row.created_at ? new Date(row.created_at).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent',
-          topFactors,
-          modelName: row.model_name || 'BioPulse AI Ensemble',
-          isNonDiagnostic: true,
-        };
+          return {
+            hasAssessment: prob !== null,
+            assessmentId: row.id,
+            patientId: row.user_id,
+            module: (row.module || moduleName) as 'female_pcos' | 'male_hypogonadism',
+            probability: rawProb,
+            probabilityPercent: prob,
+            threshold: typeof row.threshold === 'number' ? row.threshold : undefined,
+            riskCategory: riskCat,
+            riskLabel,
+            tier: tierCount,
+            tierStatus: `Tier ${tierCount} Complete`,
+            lastAssessedDate: row.created_at ? new Date(row.created_at).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent',
+            createdAt: row.created_at,
+            summaryText: row.summary_text || row.patient_summary,
+            disclaimer: row.disclaimer,
+            topFactors: mappedFactors.slice(0, 3),
+            allFactors: mappedFactors,
+            modelName: row.model_name || 'BioPulse AI Ensemble',
+            isNonDiagnostic: true,
+          };
+        }
       }
     }
   } catch (err) {
@@ -394,8 +452,10 @@ export async function fetchDashboardData(
 
   // 1. Fetch profile first to know authoritative name and pathway
   const dbProfile = await fetchUserProfileFromDb(userId, token);
-  const pathway: HealthPathway = pathwayOverride || (dbProfile?.pathway as HealthPathway) || 'female';
-  const isFemale = pathway === 'female' || pathway === 'female_pcos';
+  const rawPathway = pathwayOverride || dbProfile?.pathway;
+  const isMale = rawPathway === 'male' || rawPathway === 'male_hypogonadism';
+  const isFemale = rawPathway === 'female' || rawPathway === 'female_pcos';
+  const pathway: HealthPathway = isMale ? 'male' : isFemale ? 'female' : 'unresolved';
 
   const rawName = dbProfile?.fullName?.trim() || '';
   const firstName = rawName ? rawName.split(' ')[0] : 'Member';

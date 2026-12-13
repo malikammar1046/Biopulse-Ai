@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { BioPulseColors } from '../constants/Colors';
 import { AuthBackgroundFoliage } from '../components/auth/AuthBackgroundFoliage';
 import { PathwayHeader } from '../components/onboarding';
+import { useAuth } from '../features/authentication';
 import { useMaleOnboarding } from '../features/onboarding';
 import { useHealthStore } from '../store';
 import {
@@ -21,6 +22,7 @@ import {
   formatAssessmentDate,
   getFeatureIconName,
   MALE_DEFAULT_THRESHOLD,
+  MALE_LOWER_CUTOFF,
 } from '../services/assessmentService';
 import { BioPulseBottomNav, BOTTOM_NAV_HEIGHT } from '../components/navigation';
 
@@ -30,12 +32,19 @@ export default function MaleScreeningResultScreen() {
   const { width } = useWindowDimensions();
   const isTablet = width >= 768;
 
+  const { markOnboarded } = useAuth();
   const { activeAssessment, calculateAdamScore } = useMaleOnboarding();
   const { updateProfile, screening } = useHealthStore();
   const adamSummary = calculateAdamScore();
 
+  const isUnavailable = Boolean(
+    activeAssessment?.risk_category === 'unavailable' ||
+      screening.tierStatus === 'Clinical Guidance Only' ||
+      (activeAssessment && activeAssessment.probability === null && activeAssessment.unavailable_reason)
+  );
+
   const hasAssessment = Boolean(
-    activeAssessment || (screening.tierStatus && screening.tierStatus !== 'Not Assessed' && screening.probabilityPercent > 0)
+    activeAssessment || (screening.tierStatus && screening.tierStatus !== 'Not Assessed')
   );
 
   const probability = activeAssessment?.probability ?? (screening.probability ?? (screening.probabilityPercent > 0 ? screening.probabilityPercent / 100 : 0));
@@ -46,9 +55,9 @@ export default function MaleScreeningResultScreen() {
     probability,
     activeAssessment?.risk_category || screening.riskCategory,
     activeAssessment?.threshold ?? MALE_DEFAULT_THRESHOLD,
-    0.1808,
+    MALE_LOWER_CUTOFF,
     'male_hypogonadism',
-    activeAssessment?.summary_text
+    activeAssessment?.summary_text || screening.summaryText
   );
   const riskCategory = band.category;
   const assessmentDate = formatAssessmentDate(activeAssessment?.created_at || screening.createdAt);
@@ -110,14 +119,80 @@ export default function MaleScreeningResultScreen() {
     return [];
   }, [activeAssessment, screening]);
 
-  const handleGoHome = useCallback(() => {
-    updateProfile({ isOnboarded: true });
+  const handleGoHome = useCallback(async () => {
+    if (!await updateProfile({ isOnboarded: true })) return;
+    markOnboarded();
     router.replace('/(app)');
-  }, [updateProfile, router]);
+  }, [updateProfile, markOnboarded, router]);
 
   const handleViewExplanation = useCallback(() => {
     router.push('/(app)/screening-explanation');
   }, [router]);
+
+  if (isUnavailable) {
+    const unavailableTitle = activeAssessment?.title || screening.title || 'AI Screening Outside Validated Age Range';
+    const unavailableSummary =
+      activeAssessment?.summary_text ||
+      screening.summaryText ||
+      'Male hypogonadism AI screening is calibrated for adults aged 19 to 60. Please consult your physician for clinical hormone testing.';
+    const guidelineNotice = activeAssessment?.guideline_notice || screening.guidelineNotice;
+    const recommendations = activeAssessment?.clinical_recommendations || screening.clinicalRecommendations || [];
+
+    return (
+      <View style={styles.root}>
+        <AuthBackgroundFoliage />
+        <View style={{ paddingTop: Math.max(insets.top, 10) }}>
+          <PathwayHeader onBack={handleGoHome} subtitle="MEN'S HEALTH INTELLIGENCE" />
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: BOTTOM_NAV_HEIGHT + insets.bottom + 24 }}>
+          <View style={{ backgroundColor: '#FFFBEB', borderColor: '#FDE68A', borderWidth: 1, borderRadius: 20, padding: 20, marginBottom: 16 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+              <Ionicons name="information-circle" size={24} color="#D97706" style={{ marginRight: 8 }} />
+              <Text style={{ fontSize: 18, fontWeight: '700', color: '#92400E', flex: 1 }}>
+                {unavailableTitle}
+              </Text>
+            </View>
+            <Text style={{ fontSize: 14, color: '#78350F', lineHeight: 20, marginBottom: guidelineNotice ? 10 : 0 }}>
+              {unavailableSummary}
+            </Text>
+            {guidelineNotice ? (
+              <Text style={{ fontSize: 12, color: '#92400E', lineHeight: 18, fontWeight: '600' }}>
+                {guidelineNotice}
+              </Text>
+            ) : null}
+          </View>
+
+          {recommendations.length > 0 && (
+            <View style={{ backgroundColor: '#FFFFFF', borderRadius: 18, padding: 18, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 16 }}>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: '#073B72', marginBottom: 10 }}>
+                Recommended Clinical Guidance
+              </Text>
+              {recommendations.map((rec, i) => (
+                <View key={i} style={{ flexDirection: 'row', alignItems: 'flex-start', marginBottom: 8 }}>
+                  <Ionicons name="checkmark-circle-outline" size={18} color="#0284C7" style={{ marginRight: 8, marginTop: 2 }} />
+                  <Text style={{ fontSize: 13.5, color: '#334155', lineHeight: 19, flex: 1 }}>{rec}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+
+          <Pressable
+            onPress={handleGoHome}
+            style={{ backgroundColor: '#0284C7', paddingVertical: 15, borderRadius: 25, alignItems: 'center', marginBottom: 12 }}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>Go to Dashboard →</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/male-basic-info')}
+            style={{ paddingVertical: 10, alignItems: 'center' }}
+          >
+            <Text style={{ color: '#0284C7', fontWeight: '600', fontSize: 14 }}>Update Measurements & Age</Text>
+          </Pressable>
+        </ScrollView>
+        <BioPulseBottomNav activeTab="screening" />
+      </View>
+    );
+  }
 
   if (!hasAssessment) {
     return (
@@ -137,7 +212,7 @@ export default function MaleScreeningResultScreen() {
             You have not completed an active hypogonadism screening assessment yet. Start your questionnaire to view your clinical evaluation.
           </Text>
           <Pressable
-            onPress={() => router.push('/male-review')}
+            onPress={() => router.push('/male-basic-info')}
             style={{ backgroundColor: '#0284C7', paddingVertical: 14, paddingHorizontal: 24, borderRadius: 25 }}
           >
             <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>Start Screening Assessment →</Text>

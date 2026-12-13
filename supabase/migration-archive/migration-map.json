@@ -1,0 +1,110 @@
+[
+  {
+    "original": "20260912_create_nutrition_plans.sql",
+    "sha256": "86912837481dfa31bd8dfd76eaf68a661a7d49851d0105203f48e59872cc25bd",
+    "current": "supabase/migrations/20260912000000_create_nutrition_plans.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260915_nutrition_profile_preferences.sql",
+    "sha256": "ed510cb935e3718cf1a241dd4f10311defb7f252666624080eabbfed8d50e3ab",
+    "current": "supabase/migrations/20260915000000_nutrition_profile_preferences.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260916_create_patient_clinical_state.sql",
+    "sha256": "0fa0e0ce097941013cdab46f8932da595a98593206974d95d072c142d5215471",
+    "current": "supabase/migrations/20260916000000_create_patient_clinical_state.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260918_stage1_schema_additions.sql",
+    "sha256": "1864cea2c3a65e5a6a85cf7587adf705abfa8822bc6fd462a3c30539b20db8df",
+    "current": "supabase/migrations/20260918010000_stage1_schema_additions.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260918_stage2_data_backfill.sql",
+    "sha256": "52365e26e09ba0899f28603e74900f9d258cb04ac32370bae4792aad923d5041",
+    "current": "supabase/migrations/20260918020000_stage2_data_backfill.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260918_stage3_security_hardening.sql",
+    "sha256": "1f6bb72d1bcb0c0035940d4c7705d722ca7cd955474d57591634c16684665f77",
+    "current": "supabase/migrations/20260918030000_stage3_security_hardening.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260918_stage4_retire_legacy_provider_rpc.sql",
+    "sha256": "f64a65bf8319b699088f131d8f8a02d33c9b7ce33339d806986f4c2683cb8588",
+    "current": "supabase/migrations/20260918040000_stage4_retire_legacy_provider_rpc.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260918_stage5_screening_assessments.sql",
+    "sha256": "05b1fa7443d336c7445c8696e6517adb340c999a1e2b353e45431e9098e68b8e",
+    "current": "supabase/migrations/20260918050000_stage5_screening_assessments.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260918_stage5b_seed_part1.sql",
+    "sha256": "22a593442f0031797ff7eaf53c1fdc6e403811f6e5d59030d1b20e7df778d10f",
+    "current": "supabase/migration-archive/20260918_stage5b_seed_part1.sql",
+    "reason": "Clinical data export excluded from local schema replay; origin is not certified synthetic."
+  },
+  {
+    "original": "20260918_stage5b_seed_part2.sql",
+    "sha256": "d8a210554582d4ff4a612db05e500c74f5a2e7529d6c3ade4cc7b32af2038cbc",
+    "current": "supabase/migration-archive/20260918_stage5b_seed_part2.sql",
+    "reason": "Clinical data export excluded from local schema replay; origin is not certified synthetic."
+  },
+  {
+    "original": "20260918_stage6_compatibility_view.sql",
+    "sha256": "dfcfd84bb3ade8142c3c1b183c01d5f66c9063422f4e339046736b7e03622445",
+    "current": "supabase/migrations/20260918060000_stage6_compatibility_view.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260918_stage7_integrity_constraints.sql",
+    "sha256": "106cb61bd41e32fd17dda04d5b2cc83efb40294d719e2451e1ca9fbfe4a8487e",
+    "current": "supabase/migrations/20260918070000_stage7_integrity_constraints.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260922_add_shap_explanation_to_screening_assessments.sql",
+    "sha256": "3694f8e399c8bc4b64cc8d4885f5a4300b2648a33423fab751a2f36cb1831bd6",
+    "current": "supabase/migrations/20260922000000_add_shap_explanation_to_screening_assessments.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20260927_create_profile_avatars_storage.sql",
+    "sha256": "00bb3008f7bb9924398311f504a347ebb5c61205feaa3561a062fe2d51c5036e",
+    "current": "supabase/migrations/20260927000000_create_profile_avatars_storage.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20261007_secure_pcos_assessments_legacy.sql",
+    "sha256": "edb64f5cf578e4a444f19edc075e612f5b02e2529eb25eb5d2e01dc0d044827d",
+    "current": "supabase/migrations/20261007000000_secure_pcos_assessments_legacy.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20261011_food_logs_nullable_nutrition.sql",
+    "sha256": "080121fdcd115c2d36c84e44f198502d0faa8691bee49c1c0f4a5c106bdce8e8",
+    "current": "supabase/migrations/20261011010000_food_logs_nullable_nutrition.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20261011_support_three_day_nutrition_plan_type.sql",
+    "sha256": "df0f43798abf2d9ac9c90491fc239c64d05c5c3acc70292d75722aeac231418c",
+    "current": "supabase/migrations/20261011020000_support_three_day_nutrition_plan_type.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  },
+  {
+    "original": "20261023_reconcile_lifestyle_recommendations_and_nutrition_logs.sql",
+    "sha256": "1b8eb2f852bf7dd0dabb5e2d1f63d51648282810bd44de4bd02328745d0168db",
+    "current": "supabase/migrations/20261023000000_reconcile_lifestyle_recommendations_and_nutrition_logs.sql",
+    "reason": "Unique 14-digit version preserving dependency order."
+  }
+]

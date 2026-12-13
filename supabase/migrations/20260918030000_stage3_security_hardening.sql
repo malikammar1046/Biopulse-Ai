@@ -50,11 +50,11 @@ BEGIN
   END IF;
 
   SELECT id, patient_id, 
-         COALESCE(member_name, invitee_name) AS member_name, 
+         COALESCE(member_name, to_jsonb(care_circle_invitations)->>'invitee_name') AS member_name, 
          role, relationship, status, expires_at
   INTO v_inv
   FROM public.care_circle_invitations
-  WHERE token = p_token OR invite_token = p_token;
+  WHERE token = p_token OR (to_jsonb(care_circle_invitations)->>'invite_token') = p_token;
 
   IF NOT FOUND THEN
     RETURN jsonb_build_object('isValid', false, 'error', 'Invitation not found');
@@ -103,7 +103,7 @@ BEGIN
 
   SELECT * INTO v_inv
   FROM public.care_circle_invitations
-  WHERE (token = p_token OR invite_token = p_token) 
+  WHERE (token = p_token OR (to_jsonb(care_circle_invitations)->>'invite_token') = p_token) 
     AND status = 'pending' 
     AND expires_at > now()
   FOR UPDATE;
@@ -112,9 +112,9 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'error', 'Invalid or expired invitation token');
   END IF;
 
-  IF LOWER(COALESCE(v_inv.invite_email, v_inv.invitee_email)) != v_caller_email THEN
+  IF LOWER(COALESCE(v_inv.invite_email, to_jsonb(v_inv)->>'invitee_email')) != v_caller_email THEN
     RAISE EXCEPTION 'Unauthorized: This invitation was issued to %, but you are signed in as %.', 
-      COALESCE(v_inv.invite_email, v_inv.invitee_email), v_caller_email;
+      COALESCE(v_inv.invite_email, to_jsonb(v_inv)->>'invitee_email'), v_caller_email;
   END IF;
 
   SELECT * INTO v_member

@@ -193,6 +193,7 @@ function mapSupabaseToUserProfile(
     fullName: metadata.full_name || user.email?.split('@')[0] || 'BioPulse Member',
     gender: metadata.gender,
     pathway,
+    isOnboarded: metadata.is_onboarded === true ? true : metadata.is_onboarded === false ? false : undefined,
     createdAt: user.created_at || new Date().toISOString(),
     accessToken: session?.access_token,
   };
@@ -232,6 +233,7 @@ export async function loginWithEmailAndPassword(
 
     if (data.user) {
       const user = mapSupabaseToUserProfile(data.user, data.session);
+      user.isOnboarded = false;
       return { success: true, user };
     }
 
@@ -304,6 +306,7 @@ export async function registerWithEmailAndPassword(
 
     if (data.user) {
       const user = mapSupabaseToUserProfile(data.user, data.session);
+      user.isOnboarded = false;
       return { success: true, user };
     }
 
@@ -363,12 +366,13 @@ export async function logoutUser(): Promise<void> {
  * Retrieve the current in-memory user profile
  */
 export function getCurrentUser(): UserProfile | null {
-  if (currentUserProfile) return currentUserProfile;
   const session = mobileSupabaseAuth.getSession();
-  if (session?.user) {
-    return mapSupabaseToUserProfile(session.user, session);
+  if (!session?.user) { currentUserProfile = null; return null; }
+  if (currentUserProfile?.id === session.user.id) {
+    currentUserProfile = { ...currentUserProfile, accessToken: session.access_token };
+    return currentUserProfile;
   }
-  return null;
+  return mapSupabaseToUserProfile(session.user, session);
 }
 
 /**

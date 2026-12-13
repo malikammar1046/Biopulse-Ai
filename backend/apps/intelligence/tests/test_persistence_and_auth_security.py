@@ -85,6 +85,26 @@ class PersistenceAndAuthSecurityTests(TestCase):
             self.assertEqual(rec["id"], "remote-supabase-uuid-1234")
 
     @override_settings(ALLOW_LOCAL_SQLITE_FALLBACK=False)
+    def test_model_output_rpc_uses_backend_identity_with_caller_token(self):
+        caller = MagicMock()
+        service = MagicMock()
+        service.rpc.return_value.execute.return_value.data = {
+            "id": str(uuid.uuid4()), "created_at": "2026-11-09T00:00:00Z",
+        }
+        with patch(
+            "apps.intelligence.services.assessment_repository.get_supabase_client",
+            side_effect=lambda token=None: caller if token else service,
+        ), patch("apps.intelligence.services.assessment_repository._remote_table_available", True):
+            assessment_repository.save_assessment(
+                user_id=self.patient_uuid,
+                assessment_data={"module": "female_pcos", "assessment_level": "tier_1", "probability": 0.25},
+                auth_token="caller-jwt",
+            )
+        service.rpc.assert_called_once()
+        self.assertEqual(service.rpc.call_args.args[1]["p_user_id"], self.patient_uuid)
+        caller.rpc.assert_not_called()
+
+    @override_settings(ALLOW_LOCAL_SQLITE_FALLBACK=False)
     def test_supabase_failure_raises_persistence_error_when_fallback_disabled(self):
         """When Supabase fails and fallback is disallowed, PersistenceError is raised."""
         mock_client = MagicMock()

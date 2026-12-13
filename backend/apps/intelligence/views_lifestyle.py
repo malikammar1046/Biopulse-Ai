@@ -305,6 +305,21 @@ class LifestyleAIPlanView(APIView):
                 auth_token=auth_token,
             )
 
+            # Retrieval-only mobile mode must never invoke a generative provider.
+            # Reject stale plans: changed allergens/profile must be revalidated first.
+            if request.method == "GET" and request.query_params.get("saved_only", "").lower() in ("true", "1"):
+                record = lifestyle_repository.get_active_recommendations(
+                    user_id=user_id, module=context.demographics.pathway, auth_token=auth_token,
+                )
+                payload = record.get("payload", {}) if record else {}
+                plan = payload.get("ai_lifestyle_plan") if isinstance(payload, dict) else None
+                if (not isinstance(plan, dict)
+                        or record.get("context_version") != context.context_version
+                        or plan.get("context_version") != context.context_version
+                        or plan.get("pathway") != context.demographics.pathway):
+                    return Response({"plan": None}, status=status.HTTP_200_OK)
+                return Response({"plan": plan}, status=status.HTTP_200_OK)
+
             # Apply preference overrides if provided in POST body
             if request.method == "POST" and isinstance(request.data, dict):
                 if "dietary_preference" in request.data and request.data["dietary_preference"]:
