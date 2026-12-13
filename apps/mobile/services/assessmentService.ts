@@ -15,7 +15,7 @@ import { BACKEND_API_URL, resolveBackendApiUrl } from './api';
 
 export { BACKEND_API_URL, resolveBackendApiUrl };
 
-const DEFAULT_TIMEOUT_MS = 25000;
+const DEFAULT_TIMEOUT_MS = 90000;
 
 // ---------------------------------------------------------------------------
 // Canonical Types
@@ -50,8 +50,8 @@ export interface ProgressiveAssessment {
   tiers_included: number[];
   model_name?: string;
   model_version?: string;
-  probability: number;
-  probability_percent: number;
+  probability: number | null;
+  probability_percent: number | null;
   threshold: number;
   risk_category: RiskCategory | string;
   risk_label?: string;
@@ -67,12 +67,18 @@ export interface ProgressiveAssessment {
   next_available_tier?: number | null;
   next_step?: string;
   disclaimer?: string;
+  title?: string;
+  unavailable_reason?: string;
+  guideline_notice?: string;
+  clinical_recommendations?: string[];
+  eligible_for_ml?: boolean;
   created_at?: string;
   updated_at?: string;
   is_active?: boolean;
 }
 
 export interface FemaleTier1Inputs {
+  date_of_birth?: string;
   age: number;
   weight_kg: number;
   height_cm: number;
@@ -90,6 +96,99 @@ export interface FemaleTier1Inputs {
   hip_inch?: number;
   marriage_years?: number;
   is_pregnant?: boolean;
+}
+
+export interface Tier2LabMapping {
+  inputs: Record<string, number>;
+  rejected: string[];
+}
+
+function labNumber(value: string): number | null {
+  let text = String(value ?? '').trim();
+  if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text)) text = text.replace(/,/g, '');
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function unitKey(unit: string): string {
+  return unit.toLowerCase().replace(/[μµ]/g, 'u').replace(/\s+/g, '').replace(/per/g, '/');
+}
+
+function acceptsUnit(unit: string, allowed: string[]): boolean {
+  const normalized = unitKey(unit);
+  return normalized.length > 0 && allowed.some((candidate) => normalized === unitKey(candidate));
+}
+
+/**
+ * Maps only model-supported, unit-compatible verified laboratory observations
+ * to the backend Tier 2 contract. Derived LH/FSH ratio and model imputation
+ * remain server-side; the mobile client never calculates a risk score.
+ */
+export function mapVerifiedLabsToTier2Inputs(
+  labs: Array<{ testName: string; value: string; unit?: string }>,
+  module: CanonicalAssessmentPathway
+): Tier2LabMapping {
+  const inputs: Record<string, number> = {};
+  const rejected: string[] = [];
+  const used = new Set<string>();
+
+  const assign = (key: string, label: string, value: string, unit: string | undefined, units: string[], multiplier = 1) => {
+    if (used.has(key)) return;
+    const numeric = labNumber(value);
+    if (numeric === null || !acceptsUnit(unit || '', units)) {
+      rejected.push(`${label} (unsupported or missing unit)`);
+      return;
+    }
+    inputs[key] = Number((numeric * multiplier).toFixed(6));
+    used.add(key);
+  };
+
+  for (const lab of labs) {
+    const before = used.size;
+    const rejectedBefore = rejected.length;
+    const name = lab.testName.toLowerCase();
+    const unit = lab.unit || '';
+
+    if (module === 'female_pcos') {
+      if (name.includes('fsh') || name.includes('follicle')) assign('fsh', lab.testName, lab.value, unit, ['mIU/mL', 'mIU/L', 'IU/L'], unitKey(unit) === 'miu/l' ? 0.001 : 1);
+      else if (name.includes('lh') || name.includes('lutein')) assign('lh', lab.testName, lab.value, unit, ['mIU/mL', 'mIU/L', 'IU/L'], unitKey(unit) === 'miu/l' ? 0.001 : 1);
+      else if (name.includes('amh') || name.includes('mullerian') || name.includes('müllerian')) assign('amh', lab.testName, lab.value, unit, ['ng/mL']);
+      else if (name.includes('prolactin') || name.includes('prl')) assign('prolactin', lab.testName, lab.value, unit, ['ng/mL']);
+      else if (name.includes('tsh') || name.includes('thyroid stimulating')) assign('tsh', lab.testName, lab.value, unit, ['mIU/L', 'mIU/mL', 'uIU/mL'], unitKey(unit) === 'miu/ml' ? 1000 : 1);
+      else if (name.includes('progesterone') || name.includes('prg')) assign('progesterone', lab.testName, lab.value, unit, ['ng/mL']);
+      else if (name.includes('vitamin d') || name.includes('vit d') || name.includes('25-oh')) assign('vitamin_d3', lab.testName, lab.value, unit, ['ng/mL']);
+      else if (name.includes('glucose') || name.includes('rbs') || name.includes('blood sugar') || name.includes('fbs')) assign('rbs', lab.testName, lab.value, unit, ['mg/dL']);
+      else if (name.includes('hemoglobin') || name === 'hb' || name.includes('(hb)')) assign('hemoglobin', lab.testName, lab.value, unit, ['g/dL']);
+      else if (name.includes('pulse') || name.includes('heart rate')) assign('pulse_rate_bpm', lab.testName, lab.value, unit, ['bpm', 'beats/min']);
+      else if (name.includes('respiratory') || name.includes('breathing')) assign('respiratory_rate', lab.testName, lab.value, unit, ['breaths/min', 'breaths/minute']);
+      else if (name.includes('systolic')) assign('bp_systolic', lab.testName, lab.value, unit, ['mmHg']);
+      else if (name.includes('diastolic')) assign('bp_diastolic', lab.testName, lab.value, unit, ['mmHg']);
+    } else {
+      if (name.includes('total testosterone') || name.includes('testosterone total')) assign('total_testosterone', lab.testName, lab.value, unit, ['ng/dL', 'nmol/L'], unitKey(unit) === 'nmol/l' ? 28.842 : 1);
+      else if (name.includes('free testosterone')) rejected.push(`${lab.testName} (not an input to the current male Tier 2 model)`);
+      else if (name.includes('shbg') || name.includes('sex hormone binding')) assign('shbg_nmol_l', lab.testName, lab.value, unit, ['nmol/L']);
+      else if (name.includes('estradiol') || name === 'e2') assign('estradiol_pg_ml', lab.testName, lab.value, unit, ['pg/mL', 'pmol/L'], unitKey(unit) === 'pmol/l' ? 0.2724 : 1);
+      else if (name.includes('albumin')) assign('albumin_g_dl', lab.testName, lab.value, unit, ['g/dL']);
+      else if (name.includes('hba1c') || name.includes('glycated hemoglobin') || name === 'a1c') assign('hba1c_pct', lab.testName, lab.value, unit, ['%', 'percent']);
+      else if (name.includes('glucose') || name.includes('blood sugar') || name.includes('fbs')) assign('glucose_mg_dl', lab.testName, lab.value, unit, ['mg/dL', 'mmol/L'], unitKey(unit) === 'mmol/l' ? 18.0182 : 1);
+      else if (name.includes('hemoglobin') || name === 'hb' || name.includes('(hb)')) assign('hemoglobin_g_dl', lab.testName, lab.value, unit, ['g/dL']);
+      else if (name.includes('hematocrit') || name.includes('hct')) assign('hematocrit_pct', lab.testName, lab.value, unit, ['%', 'percent']);
+      else if (name.includes('rbc')) assign('rbc_count', lab.testName, lab.value, unit, ['million/cumm', '10^6/uL', 'x10^12/L']);
+      else if (name.includes('alt') || name.includes('sgpt')) assign('alt_u_l', lab.testName, lab.value, unit, ['U/L', 'IU/L']);
+      else if (name.includes('ast') || name.includes('sgot')) assign('ast_u_l', lab.testName, lab.value, unit, ['U/L', 'IU/L']);
+      else if (name.includes('bilirubin')) assign('total_bilirubin_mg_dl', lab.testName, lab.value, unit, ['mg/dL', 'umol/L'], unitKey(unit) === 'umol/l' ? 1 / 17.1 : 1);
+      else if (name.includes('creatinine')) assign('creatinine_mg_dl', lab.testName, lab.value, unit, ['mg/dL', 'umol/L'], unitKey(unit) === 'umol/l' ? 1 / 88.4 : 1);
+      else if (name.includes('bun') || name.includes('blood urea nitrogen')) assign('bun_mg_dl', lab.testName, lab.value, unit, ['mg/dL']);
+      else if (name.includes('uric acid')) assign('uric_acid_mg_dl', lab.testName, lab.value, unit, ['mg/dL']);
+      else if (name.includes('hdl')) assign('hdl_mg_dl', lab.testName, lab.value, unit, ['mg/dL']);
+      else if (name.includes('lh') || name.includes('lutein')) assign('lh', lab.testName, lab.value, unit, ['mIU/mL', 'mIU/L', 'IU/L'], unitKey(unit) === 'miu/l' ? 0.001 : 1);
+      else if (name.includes('fsh') || name.includes('follicle')) assign('fsh', lab.testName, lab.value, unit, ['mIU/mL', 'mIU/L', 'IU/L'], unitKey(unit) === 'miu/l' ? 0.001 : 1);
+      else if (name.includes('prolactin') || name.includes('prl')) assign('prolactin', lab.testName, lab.value, unit, ['ng/mL']);
+    }
+    if (used.size === before && rejected.length === rejectedBefore) rejected.push(`${lab.testName} (unsupported or duplicate test)`);
+  }
+  return { inputs, rejected };
 }
 
 // ---------------------------------------------------------------------------
@@ -298,24 +397,135 @@ export interface RiskBandDisplay {
   progressPercent: number;
 }
 
+function normUnavailableCategory(category?: string): boolean {
+  const normalized = String(category || '').toLowerCase().trim();
+  return normalized === 'unavailable' || normalized === 'insufficient_data' || normalized === 'assessment unavailable';
+}
+
 export const FEMALE_DEFAULT_THRESHOLD = 0.25;
 export const FEMALE_LOWER_CUTOFF = 0.18;
 export const MALE_DEFAULT_THRESHOLD = 0.1808;
 export const MALE_TIER1_DEFAULT_THRESHOLD = 0.1808;
 export const MALE_TIER2_DEFAULT_THRESHOLD = 0.3379;
+export const MALE_LOWER_CUTOFF = 0.10;
 
+export type CanonicalAssessmentPathway = 'female_pcos' | 'male_hypogonadism';
+
+/**
+ * Resolves any pathway, module, or user string into an authoritative, canonical pathway identifier.
+ * Prevents ambiguous substring detection (e.g. 'female_pcos' containing 'male').
+ * Returns null if the pathway is unknown or unsupported.
+ */
+export function resolveAssessmentPathway(
+  moduleOrPathway?: string | null
+): CanonicalAssessmentPathway | null {
+  if (!moduleOrPathway) return null;
+  const raw = String(moduleOrPathway).trim().toLowerCase();
+
+  // Explicit female pathway identification
+  if (
+    raw === 'female_pcos' ||
+    raw === 'female' ||
+    raw === 'pcos' ||
+    raw.startsWith('female_') ||
+    raw.startsWith('female-')
+  ) {
+    return 'female_pcos';
+  }
+
+  // Explicit male pathway identification
+  if (
+    raw === 'male_hypogonadism' ||
+    raw === 'male' ||
+    raw === 'hypogonadism' ||
+    raw.startsWith('male_') ||
+    raw.startsWith('male-')
+  ) {
+    return 'male_hypogonadism';
+  }
+
+  return null;
+}
+
+
+/**
+ * Resolves user profile context (pathway and gender) to a canonical assessment module.
+ * Returns null if the user's profile does not have an established pathway.
+ * Strict rule: Never silently defaults to female.
+ */
+export function resolveUserProfilePathway(user?: {
+  pathway?: string | null;
+  gender?: string | null;
+} | null): CanonicalAssessmentPathway | null {
+  if (!user) return null;
+  const fromPathway = resolveAssessmentPathway(user.pathway);
+  if (fromPathway) return fromPathway;
+
+  if (user.gender) {
+    const rawGender = String(user.gender).trim().toLowerCase();
+    if (rawGender === 'female' || rawGender === 'f') return 'female_pcos';
+    if (rawGender === 'male' || rawGender === 'm') return 'male_hypogonadism';
+  }
+
+  return null;
+}
 export function resolveRiskBand(
-  probability: number,
+  probability: number | null,
   category?: string,
-  threshold: number = FEMALE_DEFAULT_THRESHOLD,
-  lowCutoff: number = FEMALE_LOWER_CUTOFF,
-  module?: string,
+  threshold?: number,
+  lowCutoff?: number,
+  module?: string | null,
   customSummaryText?: string
 ): RiskBandDisplay {
-  const normCategory = (category || '').toLowerCase().trim();
-  const isMale = (module || '').toLowerCase().includes('male');
+  const pathway = resolveAssessmentPathway(module);
+  const probPercent = probability === null ? 0 : Math.round(probability * 100);
 
+  // Unknown or unsupported pathway: do not silently guess female or male
+  if (!pathway) {
+    return {
+      category: 'insufficient_data',
+      label: 'Assessment Unavailable',
+      color: '#6B7280',
+      badgeBg: '#F3F4F6',
+      badgeBorder: '#E5E7EB',
+      badgeTextColor: '#4B5563',
+      summaryText:
+        customSummaryText ||
+        'The assessment pathway for this record is unsupported or not specified. Please consult a healthcare professional for clinical evaluation.',
+      progressPercent: Math.min(100, Math.max(0, probPercent)),
+    };
+  }
+
+  if (probability === null || normUnavailableCategory(category)) {
+    return {
+      category: 'insufficient_data',
+      label: 'Assessment Unavailable',
+      color: '#6B7280',
+      badgeBg: '#F3F4F6',
+      badgeBorder: '#E5E7EB',
+      badgeTextColor: '#4B5563',
+      summaryText: customSummaryText || 'A validated screening probability is not available for this assessment yet.',
+      progressPercent: 0,
+    };
+  }
+
+  const isMale = pathway === 'male_hypogonadism';
+  const effThreshold =
+    threshold !== undefined
+      ? threshold
+      : isMale
+      ? MALE_DEFAULT_THRESHOLD
+      : FEMALE_DEFAULT_THRESHOLD;
+  const effLowCutoff =
+    lowCutoff !== undefined
+      ? lowCutoff
+      : isMale
+      ? MALE_LOWER_CUTOFF
+      : FEMALE_LOWER_CUTOFF;
+
+  const normCategory = (category || '').toLowerCase().trim();
   let resolvedCat: RiskCategory;
+
   if (normCategory.includes('higher') || normCategory.includes('high')) {
     resolvedCat = 'higher';
   } else if (normCategory.includes('intermediate') || normCategory.includes('mod')) {
@@ -324,16 +534,14 @@ export function resolveRiskBand(
     resolvedCat = 'lower';
   } else {
     // Canonical backend fallback if category string absent
-    if (probability >= threshold) {
+    if (probability >= effThreshold) {
       resolvedCat = 'higher';
-    } else if (probability >= lowCutoff) {
+    } else if (probability >= effLowCutoff) {
       resolvedCat = 'intermediate';
     } else {
       resolvedCat = 'lower';
     }
   }
-
-  const probPercent = Math.round(probability * 100);
 
   if (resolvedCat === 'higher') {
     if (isMale) {
@@ -487,12 +695,17 @@ async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs = D
  */
 export async function fetchActiveScreeningAssessment(
   userId?: string,
-  module?: 'female_pcos' | 'male_hypogonadism' | string
+  module?: 'female_pcos' | 'male_hypogonadism' | string | null
 ): Promise<ProgressiveAssessment | null> {
+  const canonicalModule = resolveAssessmentPathway(module);
+  // Unresolved or unknown pathway: do NOT query female_pcos or assume any gender
+  if (!canonicalModule) {
+    return null;
+  }
   const session = mobileSupabaseAuth.getSession();
   const token = session?.access_token;
   const targetUser = userId || session?.user?.id;
-  const targetModule = module || 'female_pcos';
+  const targetModule = canonicalModule;
 
   // 1. Try authoritative backend endpoint if token available
   if (token) {
@@ -524,9 +737,11 @@ export async function fetchActiveScreeningAssessment(
             patient_id: data.patient_id || targetUser,
             module: data.module || targetModule,
             explanations: normalizedExps,
-            threshold: Number(data.threshold ?? (targetModule === 'male_hypogonadism' ? 0.45 : 0.25)),
-            probability: Number(data.probability ?? 0),
-            probability_percent: Number(data.probability_percent ?? (Number(data.probability ?? 0) * 100)),
+            threshold: Number(data.threshold ?? (targetModule === 'male_hypogonadism' ? MALE_DEFAULT_THRESHOLD : FEMALE_DEFAULT_THRESHOLD)),
+            probability: typeof data.probability === 'number' ? data.probability : null,
+            probability_percent: typeof data.probability_percent === 'number'
+              ? data.probability_percent
+              : typeof data.probability === 'number' ? data.probability * 100 : null,
           } as ProgressiveAssessment;
         }
       }
@@ -538,7 +753,7 @@ export async function fetchActiveScreeningAssessment(
   // 2. Query Supabase screening_assessments directly via REST (scoped to targetUser: patient_id=eq.${targetUser})
   if (targetUser) {
     try {
-      const supaUrl = `${SUPABASE_URL}/rest/v1/screening_assessments?or=(user_id.eq.${targetUser},patient_id.eq.${targetUser})&module=eq.${targetModule}&is_active=eq.true&order=created_at.desc&limit=1`;
+      const supaUrl = `${SUPABASE_URL}/rest/v1/screening_assessments?user_id=eq.${targetUser}&module=eq.${targetModule}&is_active=eq.true&order=created_at.desc&limit=1`;
       const response = await fetchWithTimeout(supaUrl, {
         method: 'GET',
         headers: {
@@ -567,8 +782,10 @@ export async function fetchActiveScreeningAssessment(
             tiers_included: row.tiers_included || [1],
             model_name: row.model_name || (targetModule === 'male_hypogonadism' ? 'Hypogonadism Clinical Model' : 'Extra Trees + Platt Sigmoid Calibration (Tier 1)'),
             model_version: row.model_version || (targetModule === 'male_hypogonadism' ? 'MALE-ML v1.0' : 'PCOS-ML v1.2-T1'),
-            probability: Number(row.probability ?? 0),
-            probability_percent: Number(row.probability_percent ?? (Number(row.probability ?? 0) * 100)),
+            probability: typeof row.probability === 'number' ? row.probability : null,
+            probability_percent: typeof row.probability_percent === 'number'
+              ? row.probability_percent
+              : typeof row.probability === 'number' ? row.probability * 100 : null,
             threshold: Number(row.threshold ?? (targetModule === 'male_hypogonadism' ? MALE_DEFAULT_THRESHOLD : FEMALE_DEFAULT_THRESHOLD)),
             risk_category: row.risk_category || 'lower',
             risk_label: row.risk_label,
@@ -677,11 +894,65 @@ export async function submitFemaleTier1Assessment(
   return res.data;
 }
 
+/** Submit verified Tier 2 labs to the authoritative cumulative ML endpoint. */
+export async function submitTier2AssessmentWithStatus(
+  inputs: Record<string, number>,
+  module: CanonicalAssessmentPathway,
+  _userId?: string
+): Promise<AssessmentSubmissionResult> {
+  const session = mobileSupabaseAuth.getSession();
+  const token = session?.access_token;
+  if (!token) {
+    return { data: null, error: 'Authentication required. Please sign in before submitting clinical labs.', statusCode: 401 };
+  }
+
+  const endpoint = module === 'male_hypogonadism'
+    ? '/v1/intelligence/assessment/male/tier2/'
+    : '/v1/intelligence/assessment/tier2/';
+
+  try {
+    const response = await fetchWithTimeout(`${BACKEND_API_URL}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(inputs),
+    });
+    if (response.ok) {
+      return { data: (await response.json()) as ProgressiveAssessment, error: null, statusCode: response.status };
+    }
+
+    let errorDetail = `Tier 2 submission failed with HTTP ${response.status}.`;
+    try {
+      const errJson = await response.json();
+      errorDetail = errJson.error || errJson.details || errJson.message || errorDetail;
+    } catch {
+      if (response.status === 401) errorDetail = 'Your authentication session has expired. Please sign in again to continue.';
+      else if (response.status === 400 || response.status === 422) errorDetail = 'The verified lab values could not be accepted. Check the units and try again.';
+      else if (response.status >= 500) errorDetail = 'BioPulse Tier 2 screening is temporarily unavailable. Your saved lab report remains unchanged; please retry shortly.';
+    }
+    return { data: null, error: errorDetail, statusCode: response.status };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return { data: null, error: 'Tier 2 screening timed out. Please check your connection and retry.', statusCode: 408 };
+    }
+    return { data: null, error: err?.message || 'Unable to connect to the BioPulse Tier 2 screening service.', statusCode: 0 };
+  }
+}
+
+export async function submitTier2Assessment(
+  inputs: Record<string, number>,
+  module: CanonicalAssessmentPathway,
+  userId?: string
+): Promise<ProgressiveAssessment | null> {
+  const result = await submitTier2AssessmentWithStatus(inputs, module, userId);
+  return result.data;
+}
+
 /**
  * Transform UI Onboarding State into authoritative Female Tier 1 API Payload
  */
 export function buildFemaleTier1Inputs(
   basicInfo: {
+    dateOfBirth?: string;
     age?: number;
     weightKg?: number;
     heightCm?: number;
@@ -700,12 +971,13 @@ export function buildFemaleTier1Inputs(
   }
 ): FemaleTier1Inputs {
   return {
-    age: Number(basicInfo.age) || 24,
-    weight_kg: Number(basicInfo.weightKg) || 58,
-    height_cm: Number(basicInfo.heightCm) || 162,
-    bmi: Number(basicInfo.bmi) || 22.1,
-    cycle_regularity: (cycleHealth.regularity === 'irregular' ? 'irregular' : 'regular') as 'regular' | 'irregular',
-    cycle_length_raw: Number(cycleHealth.cycleLength) || 28,
+    date_of_birth: basicInfo.dateOfBirth,
+    age: Number(basicInfo.age) || 0,
+    weight_kg: Number(basicInfo.weightKg) || 0,
+    height_cm: Number(basicInfo.heightCm) || 0,
+    bmi: Number(basicInfo.bmi) || 0,
+    cycle_regularity: (cycleHealth.regularity === 'irregular' ? 'irregular' : cycleHealth.regularity === 'regular' ? 'regular' : 'not_sure') as 'regular' | 'irregular' | 'not_sure',
+    cycle_length_raw: Number(cycleHealth.cycleLength) || 0,
     hirsutism: symptoms.includes('hirsutism') ? 1 : 0,
     weight_gain: symptoms.includes('weight_gain') ? 1 : 0,
     skin_darkening: symptoms.includes('skin_darkening') ? 1 : 0,
@@ -788,9 +1060,9 @@ export function validateMaleReviewInputs(
 ): { isValid: boolean; error?: string; missingFields?: string[] } {
   const missing: string[] = [];
 
-  if (!basicInfo.age || basicInfo.age < 18 || basicInfo.age > 90) {
+  if (!basicInfo.age || basicInfo.age < 19 || basicInfo.age > 60) {
     if (!basicInfo.age) missing.push('Age');
-    else return { isValid: false, error: 'Age must be between 18 and 90 years.', missingFields: ['Age'] };
+    else return { isValid: false, error: 'Age must be between 19 and 60 years.', missingFields: ['Age'] };
   }
   if (!basicInfo.heightCm || basicInfo.heightCm < 100 || basicInfo.heightCm > 240) {
     if (!basicInfo.heightCm) missing.push('Height');
@@ -828,6 +1100,8 @@ export interface MaleTier1Inputs {
   decreased_libido_flag?: number;
   exercise_frequency?: string;
   fast_food?: number;
+  high_blood_pressure?: number;
+  diabetes?: number;
   adam_answers?: Record<string, boolean>;
 }
 
@@ -849,6 +1123,8 @@ export function buildMaleTier1Inputs(
     sleepHours?: number;
     exerciseFrequency?: string;
     fastFoodIntake?: string;
+    highBloodPressure?: string;
+    diabetes?: string;
   }
 ): MaleTier1Inputs {
   const answersRecord: Record<string, boolean> = {};
@@ -860,7 +1136,7 @@ export function buildMaleTier1Inputs(
 
   const weight = Number(basicInfo.weightKg) || 0;
   const height = Number(basicInfo.heightCm) || 0;
-  const calculatedBmi = height > 0 ? parseFloat((weight / ((height / 100) ** 2)).toFixed(1)) : 24.0;
+  const calculatedBmi = height > 0 ? parseFloat((weight / ((height / 100) ** 2)).toFixed(1)) : 0;
 
   return {
     age: Number(basicInfo.age) || 0,
@@ -873,6 +1149,18 @@ export function buildMaleTier1Inputs(
     decreased_libido_flag: adam?.answers && adam.answers[1] ? 1 : 0,
     exercise_frequency: lifestyle?.exerciseFrequency,
     fast_food: lifestyle?.fastFoodIntake === 'frequently' ? 1 : 0,
+    high_blood_pressure:
+      lifestyle?.highBloodPressure === 'yes'
+        ? 1
+        : lifestyle?.highBloodPressure === 'no'
+        ? 0
+        : undefined,
+    diabetes:
+      lifestyle?.diabetes === 'yes'
+        ? 1
+        : lifestyle?.diabetes === 'no'
+        ? 0
+        : undefined,
     adam_answers: answersRecord,
   };
 }
@@ -952,12 +1240,16 @@ export async function submitMaleTier1AssessmentWithStatus(
  */
 export async function fetchAssessmentHistory(
   userId?: string,
-  module?: 'female_pcos' | 'male_hypogonadism' | string
+  module?: 'female_pcos' | 'male_hypogonadism' | string | null
 ): Promise<ProgressiveAssessment[]> {
+  const canonicalModule = resolveAssessmentPathway(module);
+  if (!canonicalModule) {
+    return [];
+  }
   const session = mobileSupabaseAuth.getSession();
   const token = session?.access_token;
   const targetUser = userId || session?.user?.id;
-  const targetModule = module || 'female_pcos';
+  const targetModule = canonicalModule;
 
   // 1. Try authoritative Django endpoint if token available
   if (token) {
@@ -1001,7 +1293,7 @@ export async function fetchAssessmentHistory(
   // 2. Query Supabase screening_assessments directly via REST
   if (targetUser) {
     try {
-      const supaUrl = `${SUPABASE_URL}/rest/v1/screening_assessments?or=(user_id.eq.${targetUser},patient_id.eq.${targetUser})&module=eq.${targetModule}&order=created_at.desc`;
+      const supaUrl = `${SUPABASE_URL}/rest/v1/screening_assessments?user_id=eq.${targetUser}&module=eq.${targetModule}&order=created_at.desc`;
       const response = await fetchWithTimeout(supaUrl, {
         method: 'GET',
         headers: {
@@ -1030,8 +1322,10 @@ export async function fetchAssessmentHistory(
               tiers_included: row.tiers_included || [1],
               model_name: row.model_name || (targetModule === 'male_hypogonadism' ? 'Hypogonadism Clinical Model' : 'Extra Trees + Platt Sigmoid Calibration (Tier 1)'),
               model_version: row.model_version || (targetModule === 'male_hypogonadism' ? 'MALE-ML v1.0' : 'PCOS-ML v1.2-T1'),
-              probability: Number(row.probability ?? 0),
-              probability_percent: Number(row.probability_percent ?? (Number(row.probability ?? 0) * 100)),
+              probability: typeof row.probability === 'number' ? row.probability : null,
+              probability_percent: typeof row.probability_percent === 'number'
+                ? row.probability_percent
+                : typeof row.probability === 'number' ? row.probability * 100 : null,
               threshold: Number(row.threshold ?? (targetModule === 'male_hypogonadism' ? MALE_DEFAULT_THRESHOLD : FEMALE_DEFAULT_THRESHOLD)),
               risk_category: row.risk_category || 'lower',
               risk_label: row.risk_label,
@@ -1128,8 +1422,10 @@ export async function getHistoricalAssessmentById(
           tiers_included: row.tiers_included || [1],
           model_name: row.model_name,
           model_version: row.model_version,
-          probability: Number(row.probability ?? 0),
-          probability_percent: Number(row.probability_percent ?? (Number(row.probability ?? 0) * 100)),
+          probability: typeof row.probability === 'number' ? row.probability : null,
+          probability_percent: typeof row.probability_percent === 'number'
+            ? row.probability_percent
+            : typeof row.probability === 'number' ? row.probability * 100 : null,
           threshold: Number(row.threshold ?? 0.25),
           risk_category: row.risk_category || 'lower',
           risk_label: row.risk_label,
@@ -1155,6 +1451,7 @@ export const assessmentService = {
   FEMALE_LOWER_CUTOFF,
   MALE_DEFAULT_THRESHOLD,
   MALE_TIER1_DEFAULT_THRESHOLD,
+  MALE_LOWER_CUTOFF,
   MALE_TIER2_DEFAULT_THRESHOLD,
   fetchActiveScreeningAssessment,
   getLatestAssessment: fetchActiveScreeningAssessment,
@@ -1171,6 +1468,8 @@ export const assessmentService = {
   validateMaleReviewInputs,
   buildFemaleTier1Inputs,
   buildMaleTier1Inputs,
+  resolveAssessmentPathway,
+  resolveUserProfilePathway,
   resolveRiskBand,
   resolveNextAction,
 };

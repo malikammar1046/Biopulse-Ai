@@ -393,7 +393,9 @@ class ClinicalStateRepository:
         now_iso = datetime.now(timezone.utc).isoformat()
 
         # Fetch current to avoid clearing unspecified containers
-        current = cls.get_patient_clinical_state(user_id_str, module_name, auth_token=auth_token, perform_backfill=False)
+        current = {}
+        if any(inputs is None for inputs in (tier_1_inputs, tier_2_inputs, ultrasound_inputs)):
+            current = cls.get_patient_clinical_state(user_id_str, module_name, auth_token=auth_token, perform_backfill=False)
 
         new_t1 = dict(tier_1_inputs) if tier_1_inputs is not None else current.get("tier_1_inputs", {})
         new_t2 = dict(tier_2_inputs) if tier_2_inputs is not None else current.get("tier_2_inputs", {})

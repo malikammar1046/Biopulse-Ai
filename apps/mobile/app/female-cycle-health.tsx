@@ -29,7 +29,7 @@ import {
 const DAYS_OF_WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 function formatReadableDate(dateIso: string): string {
-  if (!dateIso) return '12 Mar 2025';
+  if (!dateIso) return 'Select last period date';
   const parts = dateIso.split('-').map(Number);
   if (parts.length !== 3) return dateIso;
   const d = new Date(parts[0], parts[1] - 1, parts[2]);
@@ -58,28 +58,29 @@ export default function FemaleCycleHealthScreen() {
 
   // Local form state
   const [regularity, setRegularity] = useState<CycleRegularity>(
-    cycleHealth.regularity || 'irregular'
+    cycleHealth.regularity || ''
   );
-  const [cycleLength, setCycleLength] = useState<number>(cycleHealth.cycleLength || 32);
+  const [cycleLength, setCycleLength] = useState<number>(cycleHealth.cycleLength || 0);
   const [lastPeriodDate, setLastPeriodDate] = useState<string>(
-    cycleHealth.lastPeriodDate || '2025-03-12'
+    cycleHealth.lastPeriodDate || ''
   );
   const [missedPeriods, setMissedPeriods] = useState<MissedPeriodsRange>(
-    cycleHealth.missedPeriodsYear || '0'
+    cycleHealth.missedPeriodsYear || ''
   );
-  const [flow, setFlow] = useState<FlowIntensity>(cycleHealth.flowPattern || 'moderate');
+  const [flow, setFlow] = useState<FlowIntensity>(cycleHealth.flowPattern || '');
   const [notes, setNotes] = useState<string>(cycleHealth.additionalNotes || '');
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   // Calendar month state
-  const [calendarYear, setCalendarYear] = useState<number>(2025);
-  const [calendarMonth, setCalendarMonth] = useState<number>(2); // 0-indexed, 2 = March
+  const [calendarYear, setCalendarYear] = useState<number>(new Date().getFullYear());
+  const [calendarMonth, setCalendarMonth] = useState<number>(new Date().getMonth()); // 0-indexed, 2 = March
 
   const bottomPad = Math.max(insets.bottom, 20);
 
   // Selected date components
   const selectedPeriodDay = useMemo(() => {
-    if (!lastPeriodDate) return 12;
+    if (!lastPeriodDate) return null;
     const parts = lastPeriodDate.split('-').map(Number);
     if (parts.length === 3 && parts[0] === calendarYear && parts[1] - 1 === calendarMonth) {
       return parts[2];
@@ -142,8 +143,23 @@ export default function FemaleCycleHealthScreen() {
   };
 
   const handleContinue = useCallback(() => {
-    if (cycleLength < 15 || cycleLength > 120) {
-      Alert.alert('Invalid Cycle Length', 'Please enter a typical cycle length between 15 and 120 days.');
+    setValidationError(null);
+    if (!regularity || !lastPeriodDate || !missedPeriods || !flow) {
+      const msg = 'Select your cycle regularity, last period date, missed periods, and flow before continuing.';
+      setValidationError(msg);
+      Alert.alert('Complete cycle information', msg);
+      return;
+    }
+    if (new Date(lastPeriodDate) > new Date()) {
+      const msg = 'Last period date cannot be in the future.';
+      setValidationError(msg);
+      Alert.alert('Invalid date', msg);
+      return;
+    }
+    if (cycleLength < 21 || cycleLength > 45) {
+      const msg = 'Average cycle length must be between 21 and 45 days.';
+      setValidationError(msg);
+      Alert.alert('Invalid Cycle Length', msg);
       return;
     }
     updateCycleHealth({
@@ -219,15 +235,15 @@ export default function FemaleCycleHealthScreen() {
               <Text style={styles.sectionLabel}>Average cycle length (days)</Text>
               <View style={styles.stepperControls}>
                 <Pressable
-                  onPress={() => setCycleLength((c) => Math.max(20, c - 1))}
+                  onPress={() => setCycleLength((c) => Math.max(21, (c || 28) - 1))}
                   style={styles.stepperBtn}
                   hitSlop={8}
                 >
                   <Ionicons name="remove" size={16} color={BioPulseColors.textPrimary} />
                 </Pressable>
-                <Text style={styles.stepperValue}>{cycleLength}</Text>
+                <TextInput accessibilityLabel="Average cycle length in days" keyboardType="number-pad" style={styles.stepperValue} value={cycleLength ? String(cycleLength) : ''} placeholder="Days" onChangeText={text => setCycleLength(Number(text.replace(/[^0-9]/g, '')))} />
                 <Pressable
-                  onPress={() => setCycleLength((c) => Math.min(60, c + 1))}
+                  onPress={() => setCycleLength((c) => Math.min(45, (c || 27) + 1))}
                   style={styles.stepperBtn}
                   hitSlop={8}
                 >
@@ -372,6 +388,11 @@ export default function FemaleCycleHealthScreen() {
 
           {/* Continue CTA */}
           <View style={styles.ctaWrapper}>
+            {validationError && (
+              <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{validationError}</Text>
+              </View>
+            )}
             <BioPulseButton
               title="Continue"
               variant="female"

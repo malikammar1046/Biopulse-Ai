@@ -1,0 +1,2 @@
+-- Intentionally empty. Never load historical clinical exports into local development.
+-- Synthetic fixtures live in supabase/tests and are rolled back by the test transaction.

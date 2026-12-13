@@ -4,9 +4,16 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useColorScheme } from 'react-native';
 import { Colors } from '../constants/Colors';
-import { AuthProvider } from '../features/authentication';
+import { AuthProvider, useAuth } from '../features/authentication';
 import { FemaleOnboardingProvider, MaleOnboardingProvider } from '../features/onboarding';
 import { RealtimeHealthStoreProvider } from '../store';
+
+function AccountProviders({ children }: { children: React.ReactNode }) {
+  useAuth();
+  return <RealtimeHealthStoreProvider>
+    <FemaleOnboardingProvider><MaleOnboardingProvider>{children}</MaleOnboardingProvider></FemaleOnboardingProvider>
+  </RealtimeHealthStoreProvider>;
+}
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();
@@ -16,9 +23,7 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <RealtimeHealthStoreProvider>
-          <FemaleOnboardingProvider>
-            <MaleOnboardingProvider>
+        <AccountProviders>
               <StatusBar style={isDark ? 'light' : 'dark'} />
         <Stack
           screenOptions={{
@@ -109,9 +114,7 @@ export default function RootLayout() {
             }}
           />
         </Stack>
-          </MaleOnboardingProvider>
-        </FemaleOnboardingProvider>
-      </RealtimeHealthStoreProvider>
+        </AccountProviders>
     </AuthProvider>
   </SafeAreaProvider>
 );

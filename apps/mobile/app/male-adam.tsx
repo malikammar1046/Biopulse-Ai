@@ -42,6 +42,7 @@ export default function MaleAdamScreen() {
 
   const { adam, setAdamAnswer, setLastActiveScreeningRoute } = useMaleOnboarding();
   const [currentIdx, setCurrentIdx] = useState<number>(0); // 0 to 9
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const currentQ = ADAM_QUESTIONS[currentIdx] || ADAM_QUESTIONS[0];
   const totalQuestions = ADAM_QUESTIONS.length;
@@ -49,21 +50,29 @@ export default function MaleAdamScreen() {
 
   const handleSelectAnswer = useCallback(
     (val: boolean) => {
+      setValidationError(null);
       setAdamAnswer(currentQ.id, val);
     },
     [currentQ.id, setAdamAnswer]
   );
 
   const handleNext = useCallback(() => {
+    if (typeof currentAnswer !== 'boolean') {
+      const msg = `Please select Yes or No for question ${currentIdx + 1} before continuing.`;
+      setValidationError(msg);
+      return;
+    }
+    setValidationError(null);
     if (currentIdx < totalQuestions - 1) {
       setCurrentIdx((prev) => prev + 1);
     } else {
       setLastActiveScreeningRoute('/male-lifestyle');
       router.push('/male-lifestyle');
     }
-  }, [currentIdx, totalQuestions, setLastActiveScreeningRoute, router]);
+  }, [currentAnswer, currentIdx, totalQuestions, setLastActiveScreeningRoute, router]);
 
   const handlePrev = useCallback(() => {
+    setValidationError(null);
     if (currentIdx > 0) {
       setCurrentIdx((prev) => prev - 1);
     } else {
@@ -200,6 +209,11 @@ export default function MaleAdamScreen() {
             <Text style={styles.backButtonText}>Back</Text>
           </Pressable>
 
+          {validationError && (
+            <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 }}>
+              <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{validationError}</Text>
+            </View>
+          )}
           {/* Continue Button */}
           <Pressable
             onPress={handleNext}

@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
+import { Alert } from 'react-native';
+import { createMutationQueue } from '../utils/mutationQueue';
 import { useAuth } from '../features/authentication';
 import {
   fetchUserProfileFromDb,
@@ -27,6 +29,10 @@ import {
   formatShapFactorForPatient,
   formatAssessmentDate,
   resolveRiskBand,
+  resolveAssessmentPathway,
+  resolveUserProfilePathway,
+  MALE_LOWER_CUTOFF,
+  FEMALE_LOWER_CUTOFF,
   getFeatureIconName,
   CycleRecord,
   SymptomRecord,
@@ -47,7 +53,7 @@ import {
 // TYPES
 // ============================================================================
 
-export type HealthPathway = 'female' | 'female_pcos' | 'male' | 'male_hypogonadism';
+export type HealthPathway = 'female' | 'female_pcos' | 'male' | 'male_hypogonadism' | 'unresolved';
 
 export interface ScreeningFactor {
   id: string;
@@ -70,7 +76,7 @@ export interface ScreeningAssessmentState {
   assessmentId?: string;
   patientId?: string;
   module?: string;
-  probability?: number;
+  probability?: number | null;
   probabilityPercent: number;
   threshold?: number;
   riskBand: 'Lower Risk' | 'Intermediate Risk' | 'Higher Risk' | string;
@@ -79,11 +85,16 @@ export interface ScreeningAssessmentState {
   tierStatus: string;
   lastAssessedDate: string;
   createdAt?: string;
+  summaryText?: string;
   topFactors: ScreeningFactor[];
   allFactors: ScreeningFactor[];
   isNonDiagnostic: boolean;
   disclaimer?: string;
   modelName?: string;
+  title?: string;
+  unavailableReason?: string;
+  guidelineNotice?: string;
+  clinicalRecommendations?: string[];
 }
 
 export interface CycleTrackingState {
@@ -123,8 +134,11 @@ export interface MealItem {
   name: string;
   mealType: 'breakfast' | 'lunch' | 'dinner' | 'snack';
   description: string;
-  calories: number;
-  proteinGrams: number;
+  calories: number | null;
+  proteinGrams: number | null;
+  carbsGrams?: number | null;
+  fatGrams?: number | null;
+  loggedAt?: string;
   time: string;
   imageUrl?: string;
 }
@@ -261,11 +275,14 @@ export interface PendingOcrReport {
 export interface ClinicalLabRow {
   id: string;
   testName: string;
-  category: 'Hormones' | 'Metabolic' | 'Other';
+  category: 'Hormones' | 'Metabolic' | 'Other' | string;
   value: string;
   unit: string;
   referenceRange: string;
-  status: 'Normal' | 'High' | 'Low';
+  status: 'Normal' | 'High' | 'Low' | 'Needs Review';
+  source?: 'extracted' | 'user_edited' | 'manual' | string;
+  confidence?: number;
+  userVerified?: boolean;
 }
 
 export interface UserProfileState {
@@ -324,7 +341,7 @@ export interface RealtimeHealthStoreValue {
   bmi: number;
   bmiCategory: string;
   profileCompletionPercent: number;
-  updateProfile: (partial: Partial<UserProfileState>) => void;
+  updateProfile: (partial: Partial<UserProfileState>) => Promise<boolean>;
   updateProfileMetrics: (weightKg: number, heightCm: number) => void;
 
   // Screening & Longitudinal
@@ -436,7 +453,7 @@ export interface RealtimeHealthStoreValue {
   pendingOcrReport: PendingOcrReport | null;
   setPendingOcrReport: (report: PendingOcrReport | null) => void;
   updateVerifiedLab: (id: string, value: string) => void;
-  confirmVerifiedLabs: (labs: ClinicalLabRow[], reportId?: string) => Promise<void>;
+  confirmVerifiedLabs: (labs: ClinicalLabRow[], reportId?: string) => Promise<string>;
   saveReport: (input: any) => Promise<ReportItem | null>;
   deleteReport: (reportId: string) => Promise<boolean>;
 
@@ -603,8 +620,10 @@ function computeWeeklyMinutes(logs: FitnessLog[]): { day: string; minutes: numbe
 
 export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { user, isAuthenticated } = useAuth();
+  const trackingAccount = useRef(user?.id);
+  trackingAccount.current = user?.id;
 
-  const [pathway, setPathway] = useState<HealthPathway>('female');
+  const [pathway, setPathway] = useState<HealthPathway>('unresolved');
   const [profile, setProfile] = useState<UserProfileState>(EMPTY_PROFILE);
   const [screening, setScreening] = useState<ScreeningAssessmentState>(EMPTY_SCREENING);
   const [assessmentHistory, setAssessmentHistory] = useState<ProgressiveAssessment[]>([]);
@@ -750,32 +769,43 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
 
     const currentUserId = user.id;
 
+    const isNewOrSwitchedUser = lastLoadedUserIdRef.current !== currentUserId;
     // Detect user switch: purge User A state before loading User B
     if (lastLoadedUserIdRef.current && lastLoadedUserIdRef.current !== currentUserId) {
       resetHealthState();
     }
     lastLoadedUserIdRef.current = currentUserId;
 
-    // Set pathway from authenticated profile
-    const initialPathway = (user.pathway as HealthPathway) || 'female';
+    // Resolve canonical pathway safely from user profile or auth metadata
+    // DO NOT default unresolved or unknown pathways to female!
+    const resolvedCanonicalPathway = resolveUserProfilePathway(user);
+    const initialPathway: HealthPathway = resolvedCanonicalPathway === 'male_hypogonadism'
+      ? 'male'
+      : resolvedCanonicalPathway === 'female_pcos'
+      ? 'female'
+      : 'unresolved';
     setPathway(initialPathway);
 
-    // Seed profile baseline immediately with verified auth claims
-    setProfile({
-      ...EMPTY_PROFILE,
-      fullName: user.fullName || '',
-      email: user.email || '',
-    });
+    // Seed profile baseline immediately with verified auth claims (only on user change)
+    if (isNewOrSwitchedUser) {
+      setProfile({
+        ...EMPTY_PROFILE,
+        fullName: user.fullName || '',
+        email: user.email || '',
+      });
+    }
 
     const token = user.accessToken;
 
     async function loadAuthenticatedData() {
-      // 1. Fetch verified doctors from Django (public / authenticated)
-      fetchVerifiedDoctorsFromBackend(initialPathway).then((docs) => {
-        if (isCurrent && docs && docs.length > 0) {
-          setSpecialists(docs);
-        }
-      });
+      // 1. Fetch verified doctors from Django (only when pathway is resolved)
+      if (resolvedCanonicalPathway) {
+        fetchVerifiedDoctorsFromBackend(initialPathway).then((docs) => {
+          if (isCurrent && docs && docs.length > 0) {
+            setSpecialists(docs);
+          }
+        });
+      }
 
       if (!token) return;
 
@@ -803,9 +833,15 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
           measurementsRes,
         ] = await Promise.all([
           fetchUserProfileFromDb(currentUserId, token),
-          assessmentService.fetchActiveScreeningAssessment(currentUserId),
-          assessmentService.fetchAssessmentHistory(currentUserId, initialPathway),
-          fetchCycleRecordsFromDb(currentUserId, token),
+          resolvedCanonicalPathway
+            ? assessmentService.fetchActiveScreeningAssessment(currentUserId, resolvedCanonicalPathway)
+            : Promise.resolve(null),
+          resolvedCanonicalPathway
+            ? assessmentService.fetchAssessmentHistory(currentUserId, resolvedCanonicalPathway)
+            : Promise.resolve([]),
+          resolvedCanonicalPathway === 'female_pcos'
+            ? fetchCycleRecordsFromDb(currentUserId, token)
+            : Promise.resolve([]),
           fetchTodayWaterLogsFromDb(currentUserId, token),
           fetchMedicationsFromDb(currentUserId, token),
           fetchAppointmentsFromDb(currentUserId, token),
@@ -862,26 +898,38 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
             };
           });
 
-          const probVal = Number(assessmentData.probability ?? 0);
-          const probPct = assessmentData.probability_percent ?? Math.round(probVal * 100);
-          const riskCat = (assessmentData.risk_category || 'lower') as any;
-          const band = resolveRiskBand(probVal, riskCat, assessmentData.threshold);
+          const probVal = typeof assessmentData.probability === 'number' ? assessmentData.probability : null;
+          const probPct = assessmentData.probability_percent ?? (probVal === null ? 0 : Math.round(probVal * 100));
+          const riskCat = (assessmentData.risk_category || (probVal === null ? 'insufficient_data' : 'lower')) as any;
+          const effectiveModule = resolveAssessmentPathway(assessmentData.module) || resolvedCanonicalPathway;
+          const isMaleAssessment = effectiveModule === 'male_hypogonadism';
+          const band = resolveRiskBand(
+            probVal,
+            riskCat,
+            assessmentData.threshold,
+            isMaleAssessment ? MALE_LOWER_CUTOFF : FEMALE_LOWER_CUTOFF,
+            effectiveModule,
+            assessmentData.summary_text
+          );
 
           setScreening((prev) => ({
             ...prev,
             assessmentId: assessmentData.id || assessmentData.assessment_id,
             patientId: assessmentData.patient_id || currentUserId,
-            module: assessmentData.module || initialPathway,
+            module: effectiveModule || undefined,
             probability: probVal,
             probabilityPercent: probPct,
             threshold: assessmentData.threshold,
-            riskBand: (assessmentData.risk_label || (band.label === 'Higher Likelihood' ? 'Higher Risk' : band.label === 'Intermediate Likelihood' ? 'Intermediate Risk' : 'Lower Risk')) as any,
-            riskCategory: riskCat,
+            riskBand: assessmentData.risk_label || band.label,
+            riskCategory: band.category,
             tier: assessmentData.assessment_level === 'tier_1_2_3' ? 3 : assessmentData.assessment_level === 'tier_1_2' ? 2 : 1,
             tierStatus: assessmentData.assessment_level ? `Tier ${assessmentData.assessment_level === 'tier_1_2_3' ? 3 : assessmentData.assessment_level === 'tier_1_2' ? 2 : 1} Complete` : 'Tier 1 Complete',
             lastAssessedDate: formatAssessmentDate(assessmentData.created_at) || 'Recent Assessment',
             createdAt: assessmentData.created_at,
-            disclaimer: assessmentData.disclaimer || 'This is not a medical diagnosis. Results are an AI-based risk assessment. Please consult a healthcare professional for a confirmed diagnosis.',
+            summaryText: assessmentData.summary_text || band.summaryText,
+            disclaimer: assessmentData.disclaimer || (isMaleAssessment
+              ? 'BioPulse AI provides algorithmic screening risk stratification based on clinical guidelines. This is not a formal medical diagnosis.'
+              : 'This is not a medical diagnosis. Results are an AI-based risk assessment. Please consult a healthcare professional for a confirmed diagnosis.'),
             modelName: assessmentData.model_name,
             isNonDiagnostic: true,
             topFactors: normalizedFactors.slice(0, 3),
@@ -986,6 +1034,9 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
             description: f.portionDescription || f.foodName,
             calories: f.calories,
             proteinGrams: f.proteinG,
+            carbsGrams: f.carbsG,
+            fatGrams: f.fatG,
+            loggedAt: f.loggedAt,
             time: f.loggedAt ? new Date(f.loggedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '12:00 PM',
           }));
           setMeals(parsedMeals);
@@ -1008,7 +1059,7 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
     return () => {
       isCurrent = false;
     };
-  }, [user?.id, user?.accessToken, isAuthenticated]);
+  }, [user?.id, user?.accessToken, isAuthenticated, user?.pathway]);
 
 
   const isFemale = pathway === 'female' || pathway === 'female_pcos';
@@ -1053,8 +1104,8 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
 
   // 3. Nutrition Totals
   const nutrition: NutritionState = useMemo(() => {
-    const caloriesConsumed = meals.reduce((sum, m) => sum + m.calories, 0);
-    const proteinConsumed = meals.reduce((sum, m) => sum + m.proteinGrams, 0);
+    const caloriesConsumed = meals.reduce((sum, m) => sum + (m.calories ?? 0), 0);
+    const proteinConsumed = meals.reduce((sum, m) => sum + (m.proteinGrams ?? 0), 0);
     const carbsConsumed = Math.round(caloriesConsumed * 0.45 / 4);
     const fatsConsumed = Math.round(caloriesConsumed * 0.28 / 9);
 
@@ -1106,46 +1157,89 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   // ACTIONS / MUTATORS (STRICTLY BOUND TO USER)
   // ---------------------------------------------------------------------------
 
+  const mutationOwner = useRef(user?.id);
+  mutationOwner.current = user?.id;
+  useEffect(() => {
+    mutationOwner.current = user?.id;
+    return () => { mutationOwner.current = undefined; };
+  }, [user?.id]);
+  const persistChange = useMemo(() => createMutationQueue(
+    () => Boolean(user?.id && mutationOwner.current === user.id),
+    message => Alert.alert('Change not saved', message),
+  ), [user?.id]);
+  const waterEntrySequence = useRef(0);
+  const waterLogsRef = useRef(waterLogs);
+  waterLogsRef.current = waterLogs;
+  const pathwayRequest = useRef(0);
+  useEffect(() => () => { pathwayRequest.current++; }, []);
+
   const switchPathway = useCallback((p: HealthPathway) => {
+    const request = ++pathwayRequest.current;
     setPathway(p);
+    setScreening(EMPTY_SCREENING);
+    setAssessmentHistory([]);
+    setSpecialists([]);
     const token = user?.accessToken;
     if (token && user?.id) {
-      assessmentService.fetchActiveScreeningAssessment(user.id).then((assessmentData) => {
-        if (assessmentData) {
-          setScreening((prev) => ({
-            ...prev,
-            probabilityPercent: assessmentData.probability_percent || Math.round((assessmentData.probability || 0) * 100),
-            riskBand: (assessmentData.risk_label || (assessmentData.risk_category === 'higher' ? 'Higher Risk' : assessmentData.risk_category === 'intermediate' ? 'Intermediate Risk' : 'Lower Risk')) as any,
-            riskCategory: (assessmentData.risk_category || 'lower') as any,
-            tier: assessmentData.assessment_level === 'tier_1_2_3' ? 3 : assessmentData.assessment_level === 'tier_1_2' ? 2 : 1,
-            tierStatus: assessmentData.assessment_level ? `Tier ${assessmentData.assessment_level === 'tier_1_2_3' ? 3 : assessmentData.assessment_level === 'tier_1_2' ? 2 : 1} Complete` : 'Tier 1 Complete',
-            lastAssessedDate: 'Recent Assessment',
-            isNonDiagnostic: true,
-          }));
-        }
-      });
-      assessmentService.fetchAssessmentHistory(user.id, p).then((hist) => {
-        setAssessmentHistory(hist || []);
-      });
-      fetchVerifiedDoctorsFromBackend(p).then((docs) => {
-        if (docs && docs.length > 0) {
-          setSpecialists(docs);
-        }
-      });
+      const canonicalP = resolveAssessmentPathway(p);
+      if (canonicalP) {
+        const isMaleP = canonicalP === 'male_hypogonadism';
+        assessmentService.fetchActiveScreeningAssessment(user.id, canonicalP).then((assessmentData) => {
+          if (request !== pathwayRequest.current) return;
+          if (assessmentData) {
+          const probVal = typeof assessmentData.probability === 'number' ? assessmentData.probability : null;
+          const probPct = assessmentData.probability_percent ?? (probVal === null ? 0 : Math.round(probVal * 100));
+          const riskCat = (assessmentData.risk_category || (probVal === null ? 'insufficient_data' : 'lower')) as any;
+            const band = resolveRiskBand(
+              probVal,
+              riskCat,
+              assessmentData.threshold,
+              isMaleP ? MALE_LOWER_CUTOFF : FEMALE_LOWER_CUTOFF,
+              canonicalP,
+              assessmentData.summary_text
+            );
+            setScreening((prev) => ({
+              ...prev,
+              assessmentId: assessmentData.id || assessmentData.assessment_id,
+              patientId: assessmentData.patient_id || user.id,
+              module: assessmentData.module || canonicalP,
+              probability: probVal,
+              probabilityPercent: probPct,
+              threshold: assessmentData.threshold,
+              riskBand: assessmentData.risk_label || band.label,
+              riskCategory: band.category,
+              tier: assessmentData.assessment_level === 'tier_1_2_3' ? 3 : assessmentData.assessment_level === 'tier_1_2' ? 2 : 1,
+              tierStatus: assessmentData.assessment_level ? `Tier ${assessmentData.assessment_level === 'tier_1_2_3' ? 3 : assessmentData.assessment_level === 'tier_1_2' ? 2 : 1} Complete` : 'Tier 1 Complete',
+              lastAssessedDate: formatAssessmentDate(assessmentData.created_at) || 'Recent Assessment',
+              createdAt: assessmentData.created_at,
+              summaryText: assessmentData.summary_text || band.summaryText,
+              isNonDiagnostic: true,
+            }));
+          }
+        });
+        assessmentService.fetchAssessmentHistory(user.id, canonicalP).then((hist) => {
+          if (request === pathwayRequest.current) setAssessmentHistory(hist || []);
+        });
+        fetchVerifiedDoctorsFromBackend(p).then((docs) => {
+          if (request === pathwayRequest.current && docs && docs.length > 0) {
+            setSpecialists(docs);
+          }
+        });
+      } else {
+        // If switched to an unresolved pathway, do not keep screening data
+        setScreening(EMPTY_SCREENING);
+        setAssessmentHistory([]);
+      }
     }
   }, [user?.accessToken, user?.id]);
 
-  const updateProfile = useCallback((partial: Partial<UserProfileState>) => {
-    setProfile((prev) => {
-      const updated = { ...prev, ...partial };
-      if (user?.id && user?.accessToken) {
-        updateUserProfileInDb(user.id, user.accessToken, partial).catch((err) => {
-          console.warn('[BioPulse HealthStore] Error updating profile in DB:', err);
-        });
-      }
-      return updated;
-    });
-  }, [user?.id, user?.accessToken]);
+  const updateProfile = useCallback(async (partial: Partial<UserProfileState>): Promise<boolean> => {
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(async () => {
+      const saved = await updateUserProfileInDb(user.id, user.accessToken!, partial);
+      return { data: saved ? partial : null, error: saved ? null : 'Unable to save your profile. Reconnect and retry.' };
+    }, saved => setProfile(prev => ({ ...prev, ...saved })));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const updateScreeningAssessment = useCallback((assessment: Partial<ScreeningAssessmentState>) => {
     setScreening((prev) => ({ ...prev, ...assessment }));
@@ -1153,10 +1247,14 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
 
   const refreshAssessment = useCallback(async () => {
     if (!user?.id) return;
+    const effectivePathway = pathway !== 'unresolved' ? pathway : (user?.pathway || null);
+    const canonicalP = resolveAssessmentPathway(effectivePathway);
+    if (!canonicalP) return;
     try {
+      const isMaleP = canonicalP === 'male_hypogonadism';
       const [activeRes, histRes] = await Promise.all([
-        assessmentService.fetchActiveScreeningAssessment(user.id, pathway),
-        assessmentService.fetchAssessmentHistory(user.id, pathway),
+        assessmentService.fetchActiveScreeningAssessment(user.id, canonicalP),
+        assessmentService.fetchAssessmentHistory(user.id, canonicalP),
       ]);
       if (activeRes) {
         const rawExps =
@@ -1183,26 +1281,38 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
           };
         });
 
-        const probVal = Number(activeRes.probability ?? 0);
-        const probPct = activeRes.probability_percent ?? Math.round(probVal * 100);
-        const riskCat = (activeRes.risk_category || 'lower') as any;
-        const band = resolveRiskBand(probVal, riskCat, activeRes.threshold);
+        const probVal = typeof activeRes.probability === 'number' ? activeRes.probability : null;
+        const probPct = activeRes.probability_percent ?? (probVal === null ? 0 : Math.round(probVal * 100));
+        const riskCat = (activeRes.risk_category || (probVal === null ? 'insufficient_data' : 'lower')) as any;
+        const effModule = resolveAssessmentPathway(activeRes.module) || canonicalP;
+        const isMaleAssess = effModule === 'male_hypogonadism';
+        const band = resolveRiskBand(
+          probVal,
+          riskCat,
+          activeRes.threshold,
+          isMaleAssess ? MALE_LOWER_CUTOFF : FEMALE_LOWER_CUTOFF,
+          effModule,
+          activeRes.summary_text
+        );
 
         setScreening((prev) => ({
           ...prev,
           assessmentId: activeRes.id || activeRes.assessment_id,
           patientId: activeRes.patient_id || user.id,
-          module: activeRes.module || pathway,
+          module: effModule || undefined,
           probability: probVal,
           probabilityPercent: probPct,
           threshold: activeRes.threshold,
-          riskBand: (activeRes.risk_label || (band.label === 'Higher Likelihood' ? 'Higher Risk' : band.label === 'Intermediate Likelihood' ? 'Intermediate Risk' : 'Lower Risk')) as any,
-          riskCategory: riskCat,
+          riskBand: activeRes.risk_label || band.label,
+          riskCategory: band.category,
           tier: activeRes.assessment_level === 'tier_1_2_3' ? 3 : activeRes.assessment_level === 'tier_1_2' ? 2 : 1,
           tierStatus: activeRes.assessment_level ? `Tier ${activeRes.assessment_level === 'tier_1_2_3' ? 3 : activeRes.assessment_level === 'tier_1_2' ? 2 : 1} Complete` : 'Tier 1 Complete',
           lastAssessedDate: formatAssessmentDate(activeRes.created_at) || 'Recent Assessment',
           createdAt: activeRes.created_at,
-          disclaimer: activeRes.disclaimer || 'This is not a medical diagnosis. Results are an AI-based risk assessment. Please consult a healthcare professional for a confirmed diagnosis.',
+          summaryText: activeRes.summary_text || band.summaryText,
+          disclaimer: activeRes.disclaimer || (isMaleAssess
+            ? 'BioPulse AI provides algorithmic screening risk stratification based on clinical guidelines. This is not a formal medical diagnosis.'
+            : 'This is not a medical diagnosis. Results are an AI-based risk assessment. Please consult a healthcare professional for a confirmed diagnosis.'),
           modelName: activeRes.model_name,
           isNonDiagnostic: true,
           topFactors: normalizedFactors.slice(0, 3),
@@ -1310,49 +1420,16 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
     }
   }, [user?.id, user?.accessToken]);
 
-  const updateCycle = useCallback((partial: Partial<CycleTrackingState>) => {
-    setCycle((prev) => {
-      const updated = { ...prev, ...partial };
-      if (user?.id && user?.accessToken) {
-        trackingService.logCycle(user.id, user.accessToken, {
-          periodStartDate: updated.lastPeriodStartDate || new Date().toISOString().split('T')[0],
-          cycleLength: updated.cycleLength,
-          flow: updated.flow?.toLowerCase(),
-          notes: updated.notes,
-        }).catch((err) => {
-          console.warn('[BioPulse HealthStore] Error syncing cycle update to DB:', err);
-        });
-      }
-      return updated;
-    });
-  }, [user?.id, user?.accessToken]);
-
-  const logPeriodStart = useCallback((dateString: string, flow: 'Light' | 'Moderate' | 'Heavy' = 'Moderate') => {
-    setCycle((prev) => ({
-      ...prev,
-      lastPeriodStartDate: dateString,
-      currentCycleDay: 1,
-      phase: 'Menstrual Phase',
-      flow,
-      nextPeriodDaysRemaining: prev.cycleLength,
-    }));
-    if (user?.id && user?.accessToken) {
-      trackingService.logCycle(user.id, user.accessToken, {
-        periodStartDate: dateString,
-        flow: flow.toLowerCase(),
-        cycleLength: cycle.cycleLength || 28,
-      }).then((res) => {
-        if (res.data) {
-          setCycleHistory((prev) => [res.data!, ...prev.filter((c) => c.id !== res.data!.id)]);
-        }
-      }).catch((err) => {
-        console.warn('[BioPulse HealthStore] Error logging period in DB:', err);
-      });
-      updateUserProfileInDb(user.id, user.accessToken, {
-        lastPeriodDate: dateString,
-      }).catch(() => {});
-    }
-  }, [user?.id, user?.accessToken, cycle.cycleLength]);
+  const updateCycle = useCallback(async (partial: Partial<CycleTrackingState>): Promise<boolean> => {
+    if (!user?.id || !user?.accessToken) return false;
+    const patch: Record<string, any> = {};
+    if (partial.cycleLength !== undefined) patch.cycle_length = String(partial.cycleLength);
+    if (partial.lastPeriodStartDate !== undefined) patch.last_period_date = partial.lastPeriodStartDate;
+    return persistChange(async () => {
+      const saved = Object.keys(patch).length === 0 || await updateUserProfileInDb(user.id, user.accessToken!, patch);
+      return { data: saved ? partial : null, error: saved ? null : 'Your cycle settings were not saved. Please retry.' };
+    }, saved => setCycle(prev => ({ ...prev, ...saved })));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const logCycleEntry = useCallback(async (input: LogCycleInput): Promise<boolean> => {
     if (!user?.id || !user?.accessToken) {
@@ -1372,7 +1449,7 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
         const startMs = new Date(res.data.periodStartDate).getTime();
         const todayMs = new Date().setHours(0, 0, 0, 0);
         const diffDays = Math.max(1, Math.floor((todayMs - startMs) / (1000 * 60 * 60 * 24)) + 1);
-        const cycleLen = res.data.cycleLength || 28;
+        const cycleLen = res.data.cycleLength || input.cycleLength || 28;
 
         setCycle((prev) => ({
           ...prev,
@@ -1383,6 +1460,20 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
           nextPeriodDaysRemaining: Math.max(0, cycleLen - diffDays),
           notes: res.data!.notes || prev.notes,
         }));
+
+        // Persist cycle length and period start date to profiles table (the canonical data model for cycle length)
+        if (user.id && user.accessToken) {
+          const profilePatch: Record<string, any> = {
+            last_period_date: res.data.periodStartDate,
+          };
+          if (input.cycleLength !== undefined) {
+            profilePatch.cycle_length = String(input.cycleLength);
+          }
+          updateUserProfileInDb(user.id, user.accessToken, profilePatch).catch((err) => {
+            console.warn('[BioPulse HealthStore] Error updating profile cycle length/date:', err);
+          });
+        }
+
         return true;
       }
       return false;
@@ -1393,6 +1484,10 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
       setIsLoadingCycle(false);
     }
   }, [user?.id, user?.accessToken]);
+
+  const logPeriodStart = useCallback(async (dateString: string, flow: 'Light' | 'Moderate' | 'Heavy' = 'Moderate') => {
+    return logCycleEntry({ periodStartDate: dateString, flow, ...(cycle.cycleLength > 0 ? { cycleLength: cycle.cycleLength } : {}) });
+  }, [logCycleEntry, cycle.cycleLength]);
 
   const deleteCycleEntry = useCallback(async (recordId: string): Promise<boolean> => {
     if (!user?.accessToken) return false;
@@ -1573,6 +1668,7 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
     setNutritionError(null);
     try {
       const res = await nutritionService.getFoodLogsByDate(user.id, user.accessToken, dateStr);
+      if (trackingAccount.current !== user.id) return;
       if (res.error) {
         setNutritionError(res.error);
       } else if (res.data) {
@@ -1583,6 +1679,9 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
           description: f.portionDescription || f.foodName,
           calories: f.calories,
           proteinGrams: f.proteinG,
+          carbsGrams: f.carbsG,
+          fatGrams: f.fatG,
+          loggedAt: f.loggedAt,
           time: f.loggedAt ? new Date(f.loggedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '12:00 PM',
         }));
         setMeals(parsedMeals);
@@ -1595,13 +1694,7 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const addMeal = useCallback(async (meal: Omit<MealItem, 'id'>): Promise<boolean> => {
-    const tempId = `meal_${Date.now()}`;
-    const newMeal: MealItem = {
-      ...meal,
-      id: tempId,
-    };
-    setMeals((prev) => [...prev, newMeal]);
-    if (!user?.id || !user?.accessToken) return true;
+    if (!user?.id || !user?.accessToken) return false;
 
     try {
       const res = await nutritionService.logFood(user.id, user.accessToken, {
@@ -1609,14 +1702,14 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
         foodName: meal.name,
         portionDescription: meal.description,
         calories: meal.calories,
-        proteinG: meal.proteinGrams,
-        carbsG: Math.round(meal.calories * 0.45 / 4),
-        fatG: Math.round(meal.calories * 0.28 / 9),
+        proteinG: meal.proteinGrams ?? undefined,
+        carbsG: meal.carbsGrams ?? undefined,
+        fatG: meal.fatGrams ?? undefined,
+        loggedAt: meal.loggedAt,
       });
+      if (trackingAccount.current !== user.id) return false;
       if (res.data?.id) {
-        setMeals((prev) =>
-          prev.map((m) => (m.id === tempId ? { ...m, id: res.data!.id } : m))
-        );
+        setMeals((prev) => [...prev, { ...meal, id: res.data!.id }]);
         return true;
       }
       return false;
@@ -1627,16 +1720,17 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const deleteMeal = useCallback(async (id: string): Promise<boolean> => {
-    setMeals((prev) => prev.filter((m) => m.id !== id));
-    if (user?.accessToken) {
+    if (user?.id && user.accessToken) {
       try {
         const res = await nutritionService.deleteFoodLog(id, user.accessToken);
+        if (trackingAccount.current !== user.id) return false;
+        if (res.data) setMeals((prev) => prev.filter((m) => m.id !== id));
         return !!res.data;
       } catch {
         return false;
       }
     }
-    return true;
+    return false;
   }, [user?.accessToken]);
 
   const setCuisineFilterAction = useCallback((filter: 'South Asian' | 'Vegetarian' | 'Low-cost') => {
@@ -1668,63 +1762,30 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const addWaterMl = useCallback(async (amountMl: number): Promise<boolean> => {
-    const now = new Date();
-    const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const newEntry: WaterLogEntry = {
-      id: `water_${Date.now()}`,
-      time: timeFormatted,
-      amountMl,
-    };
-    const nextLogs = [...waterLogs, newEntry];
-    setWaterLogs(nextLogs);
-
-    if (user?.id && user?.accessToken) {
-      const totalMl = nextLogs.reduce((acc, curr) => acc + curr.amountMl, 0);
-      const glasses = Math.round(totalMl / 250);
-      try {
-        const res = await trackingService.logWater(user.id, user.accessToken, glasses, isFemale ? 10 : 12);
-        return !res.error;
-      } catch {
-        return false;
-      }
-    }
-    return true;
-  }, [waterLogs, user?.id, user?.accessToken, isFemale]);
+    if (!user?.id || !user?.accessToken || !Number.isFinite(amountMl) || amountMl <= 0) return false;
+    let nextLogs: WaterLogEntry[] = [];
+    return persistChange(async () => {
+      nextLogs = [...waterLogsRef.current, { id: `water_${Date.now()}_${++waterEntrySequence.current}`, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), amountMl }];
+      const glasses = Math.round(nextLogs.reduce((sum, row) => sum + row.amountMl, 0) / 250);
+      return trackingService.logWater(user.id, user.accessToken!, glasses, isFemale ? 10 : 12);
+    }, () => { waterLogsRef.current = nextLogs; setWaterLogs(nextLogs); });
+  }, [user?.id, user?.accessToken, isFemale, persistChange]);
 
   const deleteWaterLog = useCallback(async (id: string): Promise<boolean> => {
-    const nextLogs = waterLogs.filter((w) => w.id !== id);
-    setWaterLogs(nextLogs);
-
-    if (user?.id && user?.accessToken) {
-      try {
-        await trackingService.deleteWaterLog(id, user.accessToken);
-      } catch {
-        // Continue to sync daily total
-      }
-      const totalMl = nextLogs.reduce((acc, curr) => acc + curr.amountMl, 0);
-      const glasses = Math.round(totalMl / 250);
-      try {
-        await trackingService.logWater(user.id, user.accessToken, glasses, isFemale ? 10 : 12);
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    return true;
-  }, [waterLogs, user?.id, user?.accessToken, isFemale]);
+    if (!user?.id || !user?.accessToken) return false;
+    let nextLogs: WaterLogEntry[] = [];
+    return persistChange(async () => {
+      nextLogs = waterLogsRef.current.filter(row => row.id !== id);
+      const glasses = Math.round(nextLogs.reduce((sum, row) => sum + row.amountMl, 0) / 250);
+      return trackingService.logWater(user.id, user.accessToken!, glasses, isFemale ? 10 : 12);
+    }, () => { waterLogsRef.current = nextLogs; setWaterLogs(nextLogs); });
+  }, [user?.id, user?.accessToken, isFemale, persistChange]);
 
   const resetWater = useCallback(async (): Promise<boolean> => {
-    setWaterLogs([]);
-    if (user?.id && user?.accessToken) {
-      try {
-        await trackingService.logWater(user.id, user.accessToken, 0, isFemale ? 10 : 12);
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    return true;
-  }, [user?.id, user?.accessToken, isFemale]);
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => trackingService.logWater(user.id, user.accessToken!, 0, isFemale ? 10 : 12),
+      () => { waterLogsRef.current = []; setWaterLogs([]); });
+  }, [user?.id, user?.accessToken, isFemale, persistChange]);
 
   const removeMeal = deleteMeal;
 
@@ -1741,6 +1802,7 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
         trackingService.getTodayFitnessLogs(user.id, user.accessToken),
         trackingService.getFitnessHistory(user.id, user.accessToken, 60),
       ]);
+      if (trackingAccount.current !== user.id) return;
       if (todayRes.data) {
         const totalMins = todayRes.data.reduce((acc, l) => acc + (Number(l.durationMinutes) || 0), 0);
         setMovementMinutes(totalMins);
@@ -1770,11 +1832,7 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
     activityName: string = 'Activity',
     activityType: string = 'walking'
   ): Promise<boolean> => {
-    setMovementMinutes((prev) => prev + minutes);
-    if (steps) {
-      setMovementSteps((prev) => prev + steps);
-    }
-    if (!user?.id || !user?.accessToken) return true;
+    if (!user?.id || !user?.accessToken) return false;
 
     setIsLoadingMovement(true);
     setMovementError(null);
@@ -1785,7 +1843,10 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
         durationMinutes: minutes,
         notes: steps ? `${steps} steps` : undefined,
       });
+      if (trackingAccount.current !== user.id) return false;
       if (res.data) {
+        setMovementMinutes((prev) => prev + minutes);
+        if (steps) setMovementSteps((prev) => prev + steps);
         setMovementLogs((prev) => [res.data!, ...prev]);
         setWeeklyMovementMinutes((prev) => {
           const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1807,9 +1868,10 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const deleteActivityLog = useCallback(async (id: string): Promise<boolean> => {
-    if (!user?.accessToken) return false;
+    if (!user?.id || !user.accessToken) return false;
     try {
       const res = await trackingService.deleteFitnessLog(id, user.accessToken);
+      if (trackingAccount.current !== user.id) return false;
       if (res.data) {
         const deleted = movementLogs.find((m) => m.id === id);
         setMovementLogs((prev) => prev.filter((m) => m.id !== id));
@@ -1837,8 +1899,8 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   const nutritionState: NutritionState = useMemo(() => {
     const caloriesConsumed = meals.reduce((acc, m) => acc + (m.calories || 0), 0);
     const proteinConsumed = meals.reduce((acc, m) => acc + (m.proteinGrams || 0), 0);
-    const carbsConsumed = meals.reduce((acc, m) => acc + (Math.round((m.calories * 0.45) / 4) || 0), 0);
-    const fatsConsumed = meals.reduce((acc, m) => acc + (Math.round((m.calories * 0.28) / 9) || 0), 0);
+    const carbsConsumed = meals.reduce((acc, m) => acc + (m.carbsGrams || 0), 0);
+    const fatsConsumed = meals.reduce((acc, m) => acc + (m.fatGrams || 0), 0);
 
     return {
       caloriesConsumed,
@@ -1923,10 +1985,6 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
     status: 'pending' | 'taken' | 'skipped' | 'snoozed',
     notes?: string
   ): Promise<boolean> => {
-    setMedications((prev) =>
-      prev.map((med) => (med.id === id ? { ...med, status } : med))
-    );
-
     const targetMed = medications.find((m) => m.id === id);
 
     if (user?.id && user?.accessToken) {
@@ -1937,7 +1995,8 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
           scheduledTime: targetMed?.scheduledTime || '08:00',
           notes,
         });
-        if (res.data) {
+        if (res.data && mutationOwner.current === user.id) {
+          setMedications(prev => prev.map(med => med.id === id ? { ...med, status } : med));
           const newLog: DoseLogEntity = {
             ...res.data,
             medicationName: targetMed?.name || 'Medication',
@@ -1950,7 +2009,8 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
         console.warn('[BioPulse HealthStore] Error logging dose to DB:', err);
       }
     }
-    return true;
+    setMedicationError('Dose was not saved. Reconnect and retry.');
+    return false;
   }, [medications, user?.id, user?.accessToken]);
 
   const addMedication = useCallback(async (med: Omit<MedicationItem, 'id'>): Promise<boolean> => {
@@ -1959,9 +2019,8 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
       ...med,
       id: tempId,
     };
-    setMedications((prev) => [...prev, newMed]);
 
-    if (!user?.id || !user?.accessToken) return true;
+    if (!user?.id || !user?.accessToken) return false;
 
     try {
       const res = await medicationService.addMedication(user.id, user.accessToken, {
@@ -1976,18 +2035,8 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
       });
 
       if (res.data?.id) {
-        setMedications((prev) =>
-          prev.map((m) => (m.id === tempId ? {
-            ...m,
-            id: res.data!.id,
-            dose: res.data!.dose,
-            unit: res.data!.unit,
-            frequency: res.data!.frequency,
-            scheduledTimes: res.data!.scheduledTimes,
-            startDate: res.data!.startDate,
-            endDate: res.data!.endDate,
-          } : m))
-        );
+        if (mutationOwner.current !== user.id) return false;
+        setMedications(prev => [...prev, { ...newMed, ...res.data!, id: res.data!.id }]);
         return true;
       }
       return false;
@@ -1999,15 +2048,10 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const deleteMedication = useCallback(async (id: string): Promise<boolean> => {
-    setMedications((prev) => prev.filter((m) => m.id !== id));
-    if (!user?.accessToken) return true;
-    try {
-      const res = await medicationService.deleteMedication(id, user.accessToken);
-      return !res.error;
-    } catch {
-      return false;
-    }
-  }, [user?.accessToken]);
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => medicationService.deleteMedication(id, user.accessToken!),
+      () => setMedications(prev => prev.filter(m => m.id !== id)));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const loadMeasurementObservations = useCallback(async (metricKey?: string) => {
     if (!user?.id || !user?.accessToken) return;
@@ -2084,75 +2128,22 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const bookAppointment = useCallback(async (appointment: Omit<AppointmentItem, 'id' | 'status'>): Promise<boolean> => {
-    const tempId = `apt_${Date.now()}`;
-    const newApt: AppointmentItem = {
-      ...appointment,
-      id: tempId,
-      status: 'Upcoming',
-    };
-    setAppointments((prev) => [newApt, ...prev]);
-
-    if (user?.id && user?.accessToken) {
-      try {
-        const res = await appointmentService.bookAppointment(user.id, user.accessToken, {
-          doctorId: appointment.doctorId,
-          doctorName: appointment.doctorName,
-          specialty: appointment.specialty,
-          date: appointment.date,
-          time: appointment.time,
-          location: appointment.location,
-          clinicOrHospital: appointment.clinicOrHospital,
-          visitType: appointment.visitType,
-          appointmentType: appointment.appointmentType,
-          reason: appointment.reason,
-          patientNotes: appointment.patientNotes,
-        });
-        if (res.data?.id) {
-          setAppointments((prev) =>
-            prev.map((a) => (a.id === tempId ? { ...a, id: res.data!.id } : a))
-          );
-          return true;
-        }
-        return false;
-      } catch (err) {
-        console.warn('[BioPulse HealthStore] Error creating appointment in DB:', err);
-        return false;
-      }
-    }
-    return true;
-  }, [user?.id, user?.accessToken]);
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => appointmentService.bookAppointment(user.id, user.accessToken!, appointment),
+      saved => setAppointments(prev => [{ ...appointment, id: saved.id, status: 'Upcoming' }, ...prev]));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const rescheduleAppointment = useCallback(async (id: string, date: string, time: string): Promise<boolean> => {
-    setAppointments((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, date, time } : a))
-    );
-    if (user?.id && user?.accessToken) {
-      try {
-        const res = await appointmentService.rescheduleAppointment(id, user.id, user.accessToken, { date, time });
-        return Boolean(res.data);
-      } catch (err) {
-        console.warn('[BioPulse HealthStore] Error rescheduling appointment in DB:', err);
-        return false;
-      }
-    }
-    return true;
-  }, [user?.id, user?.accessToken]);
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => appointmentService.rescheduleAppointment(id, user.id, user.accessToken!, { date, time }),
+      () => setAppointments(prev => prev.map(a => a.id === id ? { ...a, date, time } : a)));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const cancelAppointment = useCallback(async (id: string): Promise<boolean> => {
-    setAppointments((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, status: 'Cancelled' } : a))
-    );
-    if (user?.id && user?.accessToken) {
-      try {
-        const res = await appointmentService.cancelAppointment(id, user.accessToken, user.id);
-        return Boolean(res.data);
-      } catch (err) {
-        console.warn('[BioPulse HealthStore] Error cancelling appointment in DB:', err);
-        return false;
-      }
-    }
-    return true;
-  }, [user?.id, user?.accessToken]);
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => appointmentService.cancelAppointment(id, user.accessToken!, user.id),
+      () => setAppointments(prev => prev.map(a => a.id === id ? { ...a, status: 'Cancelled' } : a)));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const loadCareCircle = useCallback(async () => {
     if (!user?.id || !user?.accessToken) return;
@@ -2173,59 +2164,47 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const addCareCircleMember = useCallback(async (member: CareCircleMember): Promise<boolean> => {
-    setCareCircle((prev) => [...prev, member]);
+    if (!member.email) { setCareCircleError('A valid invitation email is required.'); return false; }
     if (user?.id && user?.accessToken) {
       try {
         const res = await careCircleService.inviteMember(user.id, user.accessToken, {
           name: member.name,
-          email: member.email || `${member.name.toLowerCase().replace(/\s+/g, '')}@care.biopulse.health`,
+          email: member.email,
           role: member.role,
           relationship: member.relationship,
           accessLevel: (member.accessLevel as any) || 'Full Access',
         });
-        return Boolean(res.data);
+        if (!res.data || res.error || mutationOwner.current !== user.id) { setCareCircleError(res.error || 'Invitation was not saved.'); return false; }
+        await loadCareCircle();
+        return true;
       } catch (err) {
         console.warn('[BioPulse HealthStore] Error adding Care Circle member to DB:', err);
         return false;
       }
     }
-    return true;
-  }, [user?.id, user?.accessToken]);
+    return false;
+  }, [user?.id, user?.accessToken, loadCareCircle]);
 
   const removeCareCircleMember = useCallback(async (id: string): Promise<boolean> => {
-    setCareCircle((prev) => prev.filter((m) => m.id !== id));
-    if (user?.accessToken) {
-      try {
-        const res = await careCircleService.revokeMember(id, user.accessToken);
-        return Boolean(res.data);
-      } catch (err) {
-        console.warn('[BioPulse HealthStore] Error revoking Care Circle member in DB:', err);
-        return false;
-      }
-    }
-    return true;
-  }, [user?.accessToken]);
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => careCircleService.revokeMember(id, user.accessToken!),
+      () => setCareCircle(prev => prev.filter(m => m.id !== id)));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const addToCareCircle = useCallback(async (member: Omit<CareCircleMember, 'id'>): Promise<boolean> => {
-    const tempId = `care_${Date.now()}`;
-    const newMember: CareCircleMember = {
-      ...member,
-      id: tempId,
-    };
-    setCareCircle((prev) => [...prev, newMember]);
+    if (!member.email) { setCareCircleError('A valid invitation email is required.'); return false; }
     if (user?.id && user?.accessToken) {
       try {
         const res = await careCircleService.inviteMember(user.id, user.accessToken, {
           name: member.name,
-          email: member.email || `${member.name.toLowerCase().replace(/\s+/g, '')}@care.biopulse.health`,
+          email: member.email,
           role: member.role,
           relationship: member.relationship,
           accessLevel: (member.accessLevel as any) || 'Full Access',
         });
         if (res.data?.id) {
-          setCareCircle((prev) =>
-            prev.map((m) => (m.id === tempId ? { ...m, id: res.data!.id } : m))
-          );
+          if (mutationOwner.current !== user.id) return false;
+          await loadCareCircle();
           return true;
         }
         return false;
@@ -2234,8 +2213,8 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
         return false;
       }
     }
-    return true;
-  }, [user?.id, user?.accessToken]);
+    return false;
+  }, [user?.id, user?.accessToken, loadCareCircle]);
 
   const removeFromCareCircle = removeCareCircleMember;
 
@@ -2291,11 +2270,51 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const confirmVerifiedLabs = useCallback(async (labs: ClinicalLabRow[], reportId?: string) => {
+    if (!user?.id || !user?.accessToken) {
+      throw new Error('Authentication required. User must be logged in to confirm verified labs.');
+    }
+
+    const testPayload = labs.map((l) => ({
+      testName: l.testName,
+      category: l.category,
+      value: l.value,
+      unit: l.unit,
+      referenceRange: l.referenceRange,
+      status: l.status,
+      userVerified: true,
+    }));
+
+    let effectiveReportId = reportId;
+
+    if (reportId) {
+      const res = await reportService.confirmReportVerification(
+        reportId,
+        user.id,
+        user.accessToken,
+        testPayload
+      );
+      if (res.error || !res.data) {
+        throw new Error(res.error || 'Failed to update verified report in database.');
+      }
+    } else {
+      const res = await reportService.saveVerifiedReport(user.id, user.accessToken, {
+        title: 'Verified Lab Report (OCR Extracted)',
+        reportType: 'lab',
+        reportDate: new Date().toISOString().split('T')[0],
+        tests: testPayload,
+      });
+      if (res.error || !res.data) {
+        throw new Error(res.error || 'Failed to persist verified report in database.');
+      }
+      effectiveReportId = res.data.id;
+    }
+
+    // Crucial Safety Invariant: Local state is ONLY updated once persistence has succeeded
     setVerifiedLabs(labs);
     const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-    const tempId = reportId || `rep_${Date.now()}`;
+    const finalReportId = effectiveReportId || `rep_${Date.now()}`;
     const newReport: ReportItem = {
-      id: tempId,
+      id: finalReportId,
       title: 'Verified Lab Report (OCR Extracted)',
       date: dateStr,
       type: 'Lab',
@@ -2304,50 +2323,13 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
     };
 
     setReports((prev) => {
-      if (reportId && prev.some((r) => r.id === reportId)) {
-        return prev.map((r) => (r.id === reportId ? { ...r, status: 'Completed' } : r));
+      if (effectiveReportId && prev.some((r) => r.id === effectiveReportId)) {
+        return prev.map((r) => (r.id === effectiveReportId ? { ...r, status: 'Completed' } : r));
       }
-      return [newReport, ...prev.filter((r) => r.id !== tempId)];
+      return [newReport, ...prev.filter((r) => r.id !== finalReportId)];
     });
     setPendingOcrReport(null);
-
-    if (user?.id && user?.accessToken) {
-      try {
-        if (reportId) {
-          await reportService.confirmReportVerification(
-            reportId,
-            user.id,
-            user.accessToken,
-            labs.map((l) => ({
-              testName: l.testName,
-              category: l.category,
-              value: l.value,
-              unit: l.unit,
-              referenceRange: l.referenceRange,
-              status: l.status,
-              userVerified: true,
-            }))
-          );
-        } else {
-          await reportService.saveVerifiedReport(user.id, user.accessToken, {
-            title: 'Verified Lab Report (OCR Extracted)',
-            reportType: 'lab',
-            reportDate: new Date().toISOString().split('T')[0],
-            tests: labs.map((l) => ({
-              testName: l.testName,
-              category: l.category,
-              value: l.value,
-              unit: l.unit,
-              referenceRange: l.referenceRange,
-              status: l.status,
-              userVerified: true,
-            })),
-          });
-        }
-      } catch (err) {
-        console.warn('[BioPulse HealthStore] Error confirming verified report in DB:', err);
-      }
-    }
+    return finalReportId;
   }, [user?.id, user?.accessToken]);
 
   const saveReport = useCallback(async (input: any): Promise<ReportItem | null> => {
@@ -2366,30 +2348,20 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken]);
 
   const deleteReport = useCallback(async (reportId: string): Promise<boolean> => {
-    setReports((prev) => prev.filter((r) => r.id !== reportId));
-    if (user?.id && user?.accessToken) {
-      try {
-        const res = await reportService.deleteReport(reportId, user.id, user.accessToken);
-        return Boolean(res.data);
-      } catch (err) {
-        console.warn('[BioPulse HealthStore] Error deleting report:', err);
-        return false;
-      }
-    }
-    return true;
-  }, [user?.id, user?.accessToken]);
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => reportService.deleteReport(reportId, user.id, user.accessToken!),
+      () => {
+        setReports(prev => prev.filter(r => r.id !== reportId));
+        setVerifiedLabs([]);
+        void loadVerifiedLabs();
+      });
+  }, [user?.id, user?.accessToken, persistChange, loadVerifiedLabs]);
 
-  const updateNotificationSetting = useCallback((key: keyof NotificationSettingsState, value: boolean) => {
-    setNotifications((prev) => {
-      const updated = { ...prev, [key]: value };
-      if (user?.id && user?.accessToken) {
-        notificationService.updatePreferences(user.accessToken, user.id, { [key]: value }).catch((err) => {
-          console.warn('[BioPulse HealthStore] Error saving notification preferences in DB:', err);
-        });
-      }
-      return updated;
-    });
-  }, [user?.id, user?.accessToken]);
+  const updateNotificationSetting = useCallback(async (key: keyof NotificationSettingsState, value: boolean): Promise<boolean> => {
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => notificationService.updatePreferences(user.accessToken!, user.id, { [key]: value }),
+      saved => setNotifications(saved));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const loadNotifications = useCallback(async () => {
     if (!user?.id || !user?.accessToken) return;
@@ -2414,35 +2386,16 @@ export const RealtimeHealthStoreProvider: React.FC<{ children: ReactNode }> = ({
   }, [user?.id, user?.accessToken, pathway]);
 
   const markNotificationAsRead = useCallback(async (id: string): Promise<boolean> => {
-    setNotificationList((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, isRead: true } : item))
-    );
-    if (user?.id && user?.accessToken) {
-      try {
-        const res = await notificationService.markAsRead(id, user.accessToken, user.id);
-        return Boolean(res.data);
-      } catch (err) {
-        console.warn('[BioPulse HealthStore] Error marking notification as read:', err);
-        return false;
-      }
-    }
-    return true;
-  }, [user?.id, user?.accessToken]);
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => notificationService.markAsRead(id, user.accessToken!, user.id),
+      () => setNotificationList(prev => prev.map(item => item.id === id ? { ...item, isRead: true } : item)));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const markAllNotificationsAsRead = useCallback(async (): Promise<boolean> => {
-    setNotificationList((prev) => prev.map((item) => ({ ...item, isRead: true })));
-    if (user?.id && user?.accessToken) {
-      try {
-        const res = await notificationService.markAllAsRead(user.accessToken, user.id);
-        return Boolean(res.data);
-      } catch (err) {
-        console.warn('[BioPulse HealthStore] Error marking all notifications as read:', err);
-        return false;
-      }
-    }
-    return true;
-  }, [user?.id, user?.accessToken]);
-
+    if (!user?.id || !user?.accessToken) return false;
+    return persistChange(() => notificationService.markAllAsRead(user.accessToken!, user.id),
+      () => setNotificationList(prev => prev.map(item => ({ ...item, isRead: true }))));
+  }, [user?.id, user?.accessToken, persistChange]);
 
   const contextValue: RealtimeHealthStoreValue = {
     pathway,

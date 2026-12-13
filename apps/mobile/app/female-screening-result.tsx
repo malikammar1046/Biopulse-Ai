@@ -1,3 +1,4 @@
+import { useClinicalPdf } from '../hooks/useClinicalPdf';
 import React, { useMemo } from 'react';
 import {
   View,
@@ -16,6 +17,7 @@ import { BioPulseColors } from '../constants/Colors';
 import { BioPulseBackground } from '../components/common/BioPulseBackground';
 import { BioPulseButton } from '../components/common/BioPulseButton';
 import { Logo } from '../components/brand/Logo';
+import { useAuth } from '../features/authentication';
 import { useFemaleOnboarding } from '../features/onboarding';
 import { useHealthStore } from '../store';
 import {
@@ -45,16 +47,24 @@ interface FactorItem {
  */
 export default function FemaleScreeningResultScreen() {
   const router = useRouter();
+  const { exporting, exportError, exportPdf } = useClinicalPdf();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const { markOnboarded } = useAuth();
   const { activeAssessment } = useFemaleOnboarding();
   const { updateProfile, screening } = useHealthStore();
 
   const topPad = Math.max(insets.top, 12);
   const bottomPad = Math.max(insets.bottom, 20);
 
+  const isUnavailable = Boolean(
+    activeAssessment?.risk_category === 'unavailable' ||
+      screening.tierStatus === 'Clinical Guidance Only' ||
+      (activeAssessment && activeAssessment.probability === null && activeAssessment.unavailable_reason)
+  );
+
   const hasAssessment = Boolean(
-    activeAssessment || (screening.tierStatus && screening.tierStatus !== 'Not Assessed' && screening.probabilityPercent > 0)
+    activeAssessment || (screening.tierStatus && screening.tierStatus !== 'Not Assessed')
   );
 
   // Extract probability and category from authentic model assessment
@@ -68,7 +78,7 @@ export default function FemaleScreeningResultScreen() {
     activeAssessment?.threshold ?? FEMALE_DEFAULT_THRESHOLD,
     0.18,
     'female_pcos',
-    activeAssessment?.summary_text
+    activeAssessment?.summary_text || screening.summaryText
   );
 
   const riskLabel = activeAssessment?.risk_label || band.label;
@@ -104,19 +114,95 @@ export default function FemaleScreeningResultScreen() {
     return [];
   }, [activeAssessment, screening]);
 
-  const handleContinueNextTier = () => {
-    updateProfile({ isOnboarded: true });
+  const handleContinueNextTier = async () => {
+    if (!await updateProfile({ isOnboarded: true })) return;
+    markOnboarded();
     // Route to home dashboard (Screen 12)
     router.replace('/(app)');
   };
 
-  const handleDownloadReport = () => {
-    Alert.alert('Download Report', 'Your clinical PCOS screening summary report has been prepared for download.', [{ text: 'OK' }]);
+  const handleOpenAddLabs = async () => {
+    await updateProfile({ isOnboarded: true });
+    markOnboarded();
+    router.push('/(app)/add-labs');
   };
+
+  const handleDownloadReport = () => exportPdf('download');
 
   const handleBookConsultation = () => {
     Alert.alert('Book Consultation', 'Connecting you with certified reproductive endocrinologists and gynecologists.', [{ text: 'OK' }]);
   };
+
+  if (isUnavailable) {
+    const unavailableTitle = activeAssessment?.title || screening.title || 'AI Screening Outside Validated Range';
+    const unavailableSummary =
+      activeAssessment?.summary_text ||
+      screening.summaryText ||
+      'Your profile falls outside the validated reproductive-age PCOS model range, so clinical guideline recommendations are shown instead of a model score.';
+    const guidelineNotice = activeAssessment?.guideline_notice || screening.guidelineNotice;
+    const recommendations = activeAssessment?.clinical_recommendations || screening.clinicalRecommendations || [];
+
+    return (
+      <BioPulseBackground style={styles.container}>
+        <StatusBar style="dark" backgroundColor="transparent" translucent />
+        <View style={[styles.topBar, { paddingTop: topPad }]}>
+          <Pressable onPress={() => router.back()} style={styles.backButton} hitSlop={12}>
+            <Ionicons name="chevron-back" size={24} color={BioPulseColors.textPrimary} />
+          </Pressable>
+          <View style={styles.logoCenter}>
+            <Logo size="sm" layout="horizontal" showTagline={false} />
+          </View>
+          <View style={{ width: 38 }} />
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: bottomPad + 24 }}>
+          <View style={{ backgroundColor: '#FFFBEB', borderColor: '#FDE68A', borderWidth: 1, borderRadius: 20, padding: 20, marginBottom: 16 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+              <Ionicons name="information-circle" size={24} color="#D97706" style={{ marginRight: 8 }} />
+              <Text style={{ fontSize: 18, fontWeight: '700', color: '#92400E', flex: 1 }}>
+                {unavailableTitle}
+              </Text>
+            </View>
+            <Text style={{ fontSize: 14, color: '#78350F', lineHeight: 20, marginBottom: guidelineNotice ? 10 : 0 }}>
+              {unavailableSummary}
+            </Text>
+            {guidelineNotice ? (
+              <Text style={{ fontSize: 12, color: '#92400E', lineHeight: 18, fontWeight: '600' }}>
+                {guidelineNotice}
+              </Text>
+            ) : null}
+          </View>
+
+          {recommendations.length > 0 && (
+            <View style={{ backgroundColor: '#FFFFFF', borderRadius: 18, padding: 18, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 16 }}>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: '#073B72', marginBottom: 10 }}>
+                Recommended Clinical Guidance
+              </Text>
+              {recommendations.map((rec, i) => (
+                <View key={i} style={{ flexDirection: 'row', alignItems: 'flex-start', marginBottom: 8 }}>
+                  <Ionicons name="checkmark-circle-outline" size={18} color="#0D9488" style={{ marginRight: 8, marginTop: 2 }} />
+                  <Text style={{ fontSize: 13.5, color: '#334155', lineHeight: 19, flex: 1 }}>{rec}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+
+          <BioPulseButton
+            title="Go to Dashboard"
+            variant="female"
+            showArrow
+            onPress={handleContinueNextTier}
+            style={{ backgroundColor: '#F43F7D', borderColor: '#E11D48', marginBottom: 12 }}
+          />
+          <Pressable
+            onPress={() => router.push('/female-basic-info')}
+            style={{ paddingVertical: 12, alignItems: 'center' }}
+          >
+            <Text style={{ color: '#0284C7', fontWeight: '600', fontSize: 14 }}>Update Measurements & Date of Birth</Text>
+          </Pressable>
+        </ScrollView>
+      </BioPulseBackground>
+    );
+  }
 
   if (!hasAssessment) {
     return (
@@ -142,7 +228,7 @@ export default function FemaleScreeningResultScreen() {
             You have not completed an active PCOS screening assessment yet. Start your questionnaire to receive your personalized clinical evaluation.
           </Text>
           <Pressable
-            onPress={() => router.push('/female-review')}
+            onPress={() => router.push('/female-basic-info')}
             style={{ backgroundColor: '#F43F7D', paddingVertical: 14, paddingHorizontal: 24, borderRadius: 25 }}
           >
             <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>Start Screening Assessment →</Text>
@@ -304,7 +390,7 @@ export default function FemaleScreeningResultScreen() {
 
           {/* NEXT BEST ACTION CARD */}
           <Pressable
-            onPress={handleContinueNextTier}
+            onPress={handleOpenAddLabs}
             style={styles.nextActionCard}
             accessibilityRole="button"
           >
@@ -336,9 +422,10 @@ export default function FemaleScreeningResultScreen() {
 
           {/* SECONDARY ACTIONS ROW */}
           <View style={styles.secondaryRow}>
-            <Pressable onPress={handleDownloadReport} style={styles.secondaryBtn}>
+            {!!exportError && <Text accessibilityRole="alert" style={{ color: '#B91C1C' }}>{exportError}</Text>}
+            <Pressable disabled={exporting} onPress={handleDownloadReport} style={styles.secondaryBtn}>
               <Ionicons name="download-outline" size={16} color="#F43F7D" style={{ marginRight: 6 }} />
-              <Text style={styles.secondaryBtnText}>Download Report</Text>
+              <Text style={styles.secondaryBtnText}>{exporting ? 'Preparing PDF…' : 'Download Report'}</Text>
             </Pressable>
 
             <Pressable onPress={handleBookConsultation} style={styles.secondaryBtn}>

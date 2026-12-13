@@ -24,9 +24,9 @@ import { useFemaleOnboarding } from '../features/onboarding';
  * Calculate age dynamically from ISO 'YYYY-MM-DD'
  */
 function calculateAge(dobIso: string): number {
-  if (!dobIso) return 24;
+  if (!dobIso) return 0;
   const parts = dobIso.split('-').map(Number);
-  if (parts.length !== 3) return 24;
+  if (parts.length !== 3) return 0;
 
   const today = new Date();
   const birthDate = new Date(parts[0], parts[1] - 1, parts[2]);
@@ -43,7 +43,7 @@ function calculateAge(dobIso: string): number {
  * Format ISO date string into readable text (e.g. '15 Mar 2002')
  */
 function formatReadableDate(dobIso: string): string {
-  if (!dobIso) return '15 Mar 2002';
+  if (!dobIso) return 'Select date of birth';
   const parts = dobIso.split('-').map(Number);
   if (parts.length !== 3) return dobIso;
 
@@ -51,7 +51,7 @@ function formatReadableDate(dobIso: string): string {
   return d.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-type PregnancyOption = 'not_pregnant' | 'trying_to_conceive' | 'currently_pregnant';
+type PregnancyOption = '' | 'not_pregnant' | 'trying_to_conceive' | 'currently_pregnant';
 
 /**
  * Screen 6: Female Onboarding — Basic Information
@@ -72,15 +72,16 @@ export default function FemaleBasicInfoScreen() {
   const { basicInfo, updateBasicInfo } = useFemaleOnboarding();
 
   // Local interactive state
-  const [dob, setDob] = useState<string>(basicInfo.dateOfBirth || '2002-03-15');
+  const [dob, setDob] = useState<string>(basicInfo.dateOfBirth || '');
   const [heightUnit, setHeightUnit] = useState<'cm' | 'ft'>('cm');
   const [weightUnit, setWeightUnit] = useState<'kg' | 'lbs'>('kg');
-  const [heightVal, setHeightVal] = useState<string>(String(basicInfo.heightCm || 162));
-  const [weightVal, setWeightVal] = useState<string>(String(basicInfo.weightKg || 58));
+  const [heightVal, setHeightVal] = useState<string>(basicInfo.heightCm ? String(basicInfo.heightCm) : '');
+  const [weightVal, setWeightVal] = useState<string>(basicInfo.weightKg ? String(basicInfo.weightKg) : '');
   const [pregnancyStatus, setPregnancyStatus] = useState<PregnancyOption>(
-    (basicInfo.pregnancyStatus as PregnancyOption) || 'not_pregnant'
+    (basicInfo.pregnancyStatus as PregnancyOption) || ''
   );
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const handleSetHeightUnit = useCallback((targetUnit: 'cm' | 'ft') => {
     if (targetUnit === heightUnit) return;
@@ -110,12 +111,12 @@ export default function FemaleBasicInfoScreen() {
 
   // Canonical metric values stored in database
   const heightCm = useMemo(() => {
-    const raw = parseFloat(heightVal) || 162;
+    const raw = parseFloat(heightVal) || 0;
     return heightUnit === 'cm' ? Math.round(raw) : Math.round(raw * 30.48);
   }, [heightVal, heightUnit]);
 
   const weightKg = useMemo(() => {
-    const raw = parseFloat(weightVal) || 58;
+    const raw = parseFloat(weightVal) || 0;
     return weightUnit === 'kg' ? Math.round(raw) : Math.round(raw * 0.453592);
   }, [weightVal, weightUnit]);
 
@@ -128,13 +129,13 @@ export default function FemaleBasicInfoScreen() {
   const { bmi, bmiCategory, bmiColor, bmiBg } = useMemo(() => {
     const heightM = heightCm / 100;
     const computedBmi =
-      heightM > 0 ? parseFloat((weightKg / (heightM * heightM)).toFixed(1)) : 22.1;
+      heightM > 0 ? parseFloat((weightKg / (heightM * heightM)).toFixed(1)) : 0;
 
     let category = 'Normal weight';
     let color: string = BioPulseColors.teal;
     let bg = '#E6F8F9';
 
-    if (computedBmi < 18.5) {
+    if (!heightCm || !weightKg) { category = 'Enter measurements'; } else if (computedBmi < 18.5) {
       category = 'Underweight';
       color = '#3B82F6';
       bg = '#EFF6FF';
@@ -164,16 +165,30 @@ export default function FemaleBasicInfoScreen() {
   }, [router]);
 
   const handleContinue = useCallback(() => {
-    if (age <= 0 || age > 120) {
-      Alert.alert('Invalid Date of Birth', 'Please select a valid date of birth.');
+    setValidationError(null);
+    if (!dob || age < 12 || age > 65) {
+      const msg = 'Please select a valid date of birth (age 12 to 65 years).';
+      setValidationError(msg);
+      Alert.alert('Invalid Date of Birth', msg);
       return;
     }
-    if (heightCm < 80 || heightCm > 250) {
-      Alert.alert('Invalid Height', 'Please enter a valid height between 80 cm and 250 cm.');
+    if (heightCm < 100 || heightCm > 240) {
+      const msg = 'Please enter a valid height between 100 cm and 240 cm.';
+      setValidationError(msg);
+      Alert.alert('Invalid Height', msg);
       return;
     }
-    if (weightKg < 25 || weightKg > 300) {
-      Alert.alert('Invalid Weight', 'Please enter a valid weight between 25 kg and 300 kg.');
+    if (weightKg < 30 || weightKg > 250) {
+      const msg = 'Please enter a valid weight between 30 kg and 250 kg.';
+      setValidationError(msg);
+      Alert.alert('Invalid Weight', msg);
+      return;
+    }
+
+    if (!pregnancyStatus) {
+      const msg = 'Please select your pregnancy status before continuing.';
+      setValidationError(msg);
+      Alert.alert('Pregnancy status', msg);
       return;
     }
 
@@ -263,6 +278,7 @@ export default function FemaleBasicInfoScreen() {
                 <View style={styles.metricInputWrapper}>
                   <TextInput
                     style={styles.metricTextInput}
+                    accessibilityLabel="Female height input"
                     value={heightVal}
                     onChangeText={setHeightVal}
                     keyboardType="numeric"
@@ -330,6 +346,7 @@ export default function FemaleBasicInfoScreen() {
                 <View style={styles.metricInputWrapper}>
                   <TextInput
                     style={styles.metricTextInput}
+                    accessibilityLabel="Female weight input"
                     value={weightVal}
                     onChangeText={setWeightVal}
                     keyboardType="numeric"
@@ -454,6 +471,11 @@ export default function FemaleBasicInfoScreen() {
 
           {/* 5. Continue CTA */}
           <View style={styles.ctaContainer}>
+            {validationError && (
+              <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{validationError}</Text>
+              </View>
+            )}
             <BioPulseButton
               title="Continue"
               variant="primary"

@@ -14,17 +14,18 @@ import { useAuth } from '../features/authentication';
  */
 export default function StartupScreen() {
   const router = useRouter();
-  const { isAuthenticated, user, pathway } = useAuth();
+  const { isAuthenticated, isLoading, user, pathway } = useAuth();
   const params = useLocalSearchParams<{ preview?: string }>();
   const isPreview = params.preview === 'true';
 
   const handleInitializationComplete = useCallback(() => {
+    if (isLoading) return;
     if (isPreview) {
       return;
     }
     // Route to main application if valid session is active and onboarded, otherwise to onboarding/pathway
     if (isAuthenticated) {
-      if (user?.isOnboarded === false) {
+      if (user?.isOnboarded === false || !pathway) {
         if (pathway === 'male_hypogonadism' || pathway === 'male') {
           router.replace('/male-basic-info');
         } else if (pathway === 'female_pcos' || pathway === 'female') {
@@ -38,7 +39,7 @@ export default function StartupScreen() {
     } else {
       router.replace('/onboarding');
     }
-  }, [isPreview, isAuthenticated, user?.isOnboarded, pathway, router]);
+  }, [isPreview, isLoading, isAuthenticated, user?.isOnboarded, pathway, router]);
 
   return (
     <BioPulseSplashScreen

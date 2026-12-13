@@ -1,4 +1,5 @@
-import React, { useState, useCallback } from 'react';
+import { submitVerifiedLabWorkflow, LabCheckpoint } from '../../services/labWorkflowService';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -7,7 +8,9 @@ import {
   Pressable,
   TextInput,
   Alert,
+  ActivityIndicator,
   useWindowDimensions,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,37 +21,49 @@ import { BioPulseBackground } from '../../components/common/BioPulseBackground';
 import { BioPulseButton } from '../../components/common/BioPulseButton';
 import { useAuth } from '../../features/authentication';
 import { useHealthStore, ClinicalLabRow } from '../../store';
+import {
+  evaluateResultStatus,
+  mapDbStatusToUiLabel,
+  parseNumericValue,
+  DatabaseResultStatus,
+  generateClientUuid,
+} from '../../services/reportService';
+import { categorizeTestName, LabCategory } from '../../services/ocrService';
+import {
+  mapVerifiedLabsToTier2Inputs,
+  submitTier2AssessmentWithStatus,
+  resolveAssessmentPathway,
+} from '../../services/assessmentService';
 
-interface ExtractedLabField {
+export interface VerifiedLabField {
   id: string;
   name: string;
+  category: string;
   value: string;
   unit: string;
   refRange: string;
+  status: DatabaseResultStatus;
+  displayStatus: 'Normal' | 'High' | 'Low' | 'Needs Review';
+  confidence?: number;
+  source: 'extracted' | 'user_edited' | 'manual';
+  isEdited: boolean;
+  requiresReview?: boolean;
 }
 
-/**
- * SCREEN 22: OCR VERIFICATION
- *
- * Strict visual match to Screenshot 22:
- * - Top Header: Back chevron (<), centered "Verify Extracted Values"
- * - Subtitle: "Please review the extracted values and make any corrections before saving. Values are not saved until you confirm."
- * - Warning Info Box: Pink info icon, "Review all values carefully. You can edit any field if needed."
- * - Expanded Section: "Hormone Tests" with chevron ^
- *   - FSH: 6.2 mIU/mL (3.5 – 12.5) with pencil icon
- *   - LH: 8.1 mIU/mL (2.4 – 12.6) with pencil icon
- *   - AMH: 4.3 ng/mL (1.0 – 10.0) with pencil icon
- *   - Prolactin: 18.5 ng/mL (4.8 – 23.3) with pencil icon
- *   - TSH: 2.1 μIU/mL (0.4 – 4.0) with pencil icon
- *   - Progesterone: 0.6 ng/mL (0.2 – 1.4) with pencil icon
- * - Collapsed Accordion Sections:
- *   - Metabolic Tests v
- *   - Nutritional Tests v
- *   - CBC v
- * - Bottom CTA: Solid pink "Confirm & Save" button
- */
+const CATEGORY_ORDER: { id: string; title: string; icon: keyof typeof Ionicons.glyphMap; color: string; bg: string }[] = [
+  { id: 'Hormones', title: 'Hormone Tests', icon: 'water-outline', color: '#F43F7D', bg: '#FDF2F8' },
+  { id: 'Metabolic', title: 'Metabolic Tests', icon: 'bar-chart-outline', color: '#EA580C', bg: '#FFF7ED' },
+  { id: 'Nutritional', title: 'Nutritional Tests', icon: 'leaf-outline', color: '#16A34A', bg: '#F0FDF4' },
+  { id: 'Thyroid', title: 'Thyroid Tests', icon: 'pulse-outline', color: '#8B5CF6', bg: '#F5F3FF' },
+  { id: 'CBC', title: 'CBC & Hematology', icon: 'fitness-outline', color: '#0284C7', bg: '#EFF6FF' },
+  { id: 'Liver & Renal', title: 'Liver & Renal', icon: 'medkit-outline', color: '#0D9488', bg: '#F0FDFA' },
+  { id: 'Other', title: 'Other Extracted Tests', icon: 'document-text-outline', color: '#64748B', bg: '#F8FAFC' },
+];
+
 export default function OcrVerifyScreen() {
   const router = useRouter();
+  const checkpoint = useRef<LabCheckpoint>({});
+  const submitting = useRef(false);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isTablet = width >= 768;
@@ -57,194 +72,157 @@ export default function OcrVerifyScreen() {
   const isFemale = pathway !== 'male_hypogonadism' && pathway !== 'male';
   const themeAccent = isFemale ? '#F43F7D' : '#0284C7';
 
-  const { pendingOcrReport, confirmVerifiedLabs } = useHealthStore();
+  const { pendingOcrReport, confirmVerifiedLabs, refreshAssessment } = useHealthStore();
 
-  // Populate from pending report if available, else standard baseline defaults
-  const [hormoneValues, setHormoneValues] = useState<ExtractedLabField[]>(() => {
-    const defaults = [
-      { id: 'fsh', name: 'FSH', value: '6.2', unit: 'mIU/mL', refRange: '3.5 – 12.5' },
-      { id: 'lh', name: 'LH', value: '8.1', unit: 'mIU/mL', refRange: '2.4 – 12.6' },
-      { id: 'amh', name: 'AMH', value: '4.3', unit: 'ng/mL', refRange: '1.0 – 10.0' },
-      { id: 'prolactin', name: 'Prolactin', value: '18.5', unit: 'ng/mL', refRange: '4.8 – 23.3' },
-      { id: 'tsh', name: 'TSH', value: '2.1', unit: 'μIU/mL', refRange: '0.4 – 4.0' },
-      { id: 'progesterone', name: 'Progesterone', value: '0.6', unit: 'ng/mL', refRange: '0.2 – 1.4' },
-    ];
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-    if (!pendingOcrReport?.results) return defaults;
+  // Initialize fields strictly from pending OCR extraction results — ZERO dummy/sample fallbacks!
+  const [labItems, setLabItems] = useState<VerifiedLabField[]>(() => {
+    if (!pendingOcrReport?.results || pendingOcrReport.results.length === 0) {
+      return [];
+    }
 
-    const matched = pendingOcrReport.results.filter(
-      (r) => r.category === 'Hormones' || (!r.category && defaults.some((d) => r.testName.toLowerCase().includes(d.id)))
-    );
+    return pendingOcrReport.results.map((r, idx) => {
+      const valStr = String(r.value ?? '');
+      const refRange = r.referenceRange || '';
+      const cat = r.category || categorizeTestName(r.testName);
+      const evalStatus = evaluateResultStatus(valStr, refRange);
+      const displayStatus = mapDbStatusToUiLabel(evalStatus, valStr, refRange);
 
-    if (matched.length === 0) return defaults;
-
-    return matched.map((m, idx) => ({
-      id: m.id || `h_${idx}`,
-      name: m.testName,
-      value: m.value,
-      unit: m.unit || 'mIU/mL',
-      refRange: m.referenceRange || 'Reference Lab Norm',
-    }));
+      return {
+        id: r.id || `field_${idx}_${Date.now()}`,
+        name: r.testName,
+        category: cat,
+        value: valStr,
+        unit: r.unit || '',
+        refRange: refRange,
+        status: evalStatus,
+        displayStatus: displayStatus,
+        ...(typeof r.confidence === 'number' ? { confidence: r.confidence } : {}),
+        source: 'extracted',
+        isEdited: false,
+        requiresReview: r.requiresReview,
+      };
+    });
   });
 
-  const [metabolicValues, setMetabolicValues] = useState<ExtractedLabField[]>(() => {
-    const defaults = [
-      { id: 'glucose', name: 'Fasting Blood Glucose', value: '92.0', unit: 'mg/dL', refRange: '70 – 99' },
-      { id: 'hba1c', name: 'HbA1c', value: '5.3', unit: '%', refRange: '< 5.7' },
-      { id: 'cholesterol', name: 'Total Cholesterol', value: '178.0', unit: 'mg/dL', refRange: '< 200' },
-      { id: 'triglycerides', name: 'Triglycerides', value: '135.0', unit: 'mg/dL', refRange: '< 150' },
-    ];
+  const [activeAccordion, setActiveAccordion] = useState<string | null>('Hormones');
 
-    if (!pendingOcrReport?.results) return defaults;
+  // Group items by category
+  const groupedItems = useMemo(() => {
+    const map: Record<string, VerifiedLabField[]> = {};
+    CATEGORY_ORDER.forEach((c) => {
+      map[c.id] = [];
+    });
 
-    const matched = pendingOcrReport.results.filter((r) => r.category === 'Metabolic');
-    if (matched.length === 0) return defaults;
+    labItems.forEach((item) => {
+      const cat = map[item.category] ? item.category : 'Other';
+      map[cat].push(item);
+    });
 
-    return matched.map((m, idx) => ({
-      id: m.id || `m_${idx}`,
-      name: m.testName,
-      value: m.value,
-      unit: m.unit || 'mg/dL',
-      refRange: m.referenceRange || 'Reference Lab Norm',
-    }));
-  });
+    return map;
+  }, [labItems]);
 
-  const [nutritionalValues, setNutritionalValues] = useState<ExtractedLabField[]>(() => {
-    const defaults = [
-      { id: 'vit_d', name: 'Vitamin D3 (25-OH)', value: '28.4', unit: 'ng/mL', refRange: '30 – 100' },
-      { id: 'ferritin', name: 'Serum Ferritin', value: '45.0', unit: 'ng/mL', refRange: '13 – 150' },
-    ];
+  const handleUpdateField = useCallback(
+    (id: string, updates: Partial<VerifiedLabField>) => {
+      setLabItems((prev) =>
+        prev.map((item) => {
+          if (item.id !== id) return item;
 
-    if (!pendingOcrReport?.results) return defaults;
+          const updatedName = updates.name !== undefined ? updates.name : item.name;
+          const updatedVal = updates.value !== undefined ? updates.value : item.value;
+          const updatedUnit = updates.unit !== undefined ? updates.unit : item.unit;
+          const updatedRange = updates.refRange !== undefined ? updates.refRange : item.refRange;
 
-    const matched = pendingOcrReport.results.filter((r) => r.category === 'Nutritional');
-    if (matched.length === 0) return defaults;
+          const evalStatus = evaluateResultStatus(updatedVal, updatedRange);
+          const displayStatus = mapDbStatusToUiLabel(evalStatus, updatedVal, updatedRange);
 
-    return matched.map((m, idx) => ({
-      id: m.id || `n_${idx}`,
-      name: m.testName,
-      value: m.value,
-      unit: m.unit || 'ng/mL',
-      refRange: m.referenceRange || 'Reference Lab Norm',
-    }));
-  });
+          return {
+            ...item,
+            ...updates,
+            name: updatedName,
+            value: updatedVal,
+            unit: updatedUnit,
+            refRange: updatedRange,
+            status: evalStatus,
+            displayStatus: displayStatus,
+            isEdited: true,
+            source: item.source === 'manual' ? 'manual' : 'user_edited',
+          };
+        })
+      );
+    },
+    []
+  );
 
-  const [cbcValues, setCbcValues] = useState<ExtractedLabField[]>(() => {
-    const defaults = [
-      { id: 'hb', name: 'Hemoglobin (Hb)', value: '13.2', unit: 'g/dL', refRange: '12.0 – 15.5' },
-    ];
+  const handleDeleteItem = useCallback((id: string) => {
+    setLabItems((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
-    if (!pendingOcrReport?.results) return defaults;
-
-    const matched = pendingOcrReport.results.filter((r) => r.category === 'CBC');
-    if (matched.length === 0) return defaults;
-
-    return matched.map((m, idx) => ({
-      id: m.id || `cbc_${idx}`,
-      name: m.testName,
-      value: m.value,
-      unit: m.unit || 'g/dL',
-      refRange: m.referenceRange || 'Reference Lab Norm',
-    }));
-  });
-
-  const [activeAccordion, setActiveAccordion] = useState<string | null>('hormones');
-
-  const handleUpdateHormone = (id: string, newVal: string) => {
-    setHormoneValues((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, value: newVal } : f))
-    );
-  };
-
-  const handleUpdateMetabolic = (id: string, newVal: string) => {
-    setMetabolicValues((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, value: newVal } : f))
-    );
-  };
-
-  const handleUpdateNutritional = (id: string, newVal: string) => {
-    setNutritionalValues((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, value: newVal } : f))
-    );
-  };
-
-  const handleUpdateCbc = (id: string, newVal: string) => {
-    setCbcValues((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, value: newVal } : f))
-    );
-  };
+  const handleAddNewItem = useCallback((defaultCategory: string = 'Hormones') => {
+    const newItem: VerifiedLabField = {
+      id: `manual_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      name: 'New Test',
+      category: defaultCategory,
+      value: '',
+      unit: '',
+      refRange: '',
+      status: 'insufficient_info',
+      displayStatus: 'Needs Review',
+      source: 'manual',
+      isEdited: true,
+    };
+    setLabItems((prev) => [...prev, newItem]);
+    setActiveAccordion(defaultCategory);
+  }, []);
 
   const handleConfirmSave = useCallback(async () => {
-    const allRows: ClinicalLabRow[] = [];
+    if (submitting.current) return;
+    setSaveError(null);
 
-    hormoneValues.forEach((h) => {
-      if (h.value.trim().length > 0) {
-        allRows.push({
-          id: `ocr-verified-${h.id}-${Date.now()}`,
-          testName: h.name,
-          category: 'Hormones',
-          value: h.value.trim(),
-          unit: h.unit,
-          referenceRange: h.refRange,
-          status: 'Normal',
-        });
-      }
-    });
-
-    metabolicValues.forEach((m) => {
-      if (m.value.trim().length > 0) {
-        allRows.push({
-          id: `ocr-verified-${m.id}-${Date.now()}`,
-          testName: m.name,
-          category: 'Metabolic',
-          value: m.value.trim(),
-          unit: m.unit,
-          referenceRange: m.refRange,
-          status: 'Normal',
-        });
-      }
-    });
-
-    nutritionalValues.forEach((n) => {
-      if (n.value.trim().length > 0) {
-        allRows.push({
-          id: `ocr-verified-${n.id}-${Date.now()}`,
-          testName: n.name,
-          category: 'Other',
-          value: n.value.trim(),
-          unit: n.unit,
-          referenceRange: n.refRange,
-          status: 'Normal',
-        });
-      }
-    });
-
-    cbcValues.forEach((c) => {
-      if (c.value.trim().length > 0) {
-        allRows.push({
-          id: `ocr-verified-${c.id}-${Date.now()}`,
-          testName: c.name,
-          category: 'Other',
-          value: c.value.trim(),
-          unit: c.unit,
-          referenceRange: c.refRange,
-          status: 'Normal',
-        });
-      }
-    });
-
-    await confirmVerifiedLabs(allRows, pendingOcrReport?.id);
-    Alert.alert(
-      'Labs Verified',
-      'Your extracted clinical lab values have been confirmed and saved to your health profile.',
-      [
-        {
-          text: 'Continue',
-          onPress: () => router.push('/(app)/tier-progress'),
-        },
-      ]
+    // Validate valid tests
+    const validItems = labItems.filter(
+      (item) => item.name.trim().length > 0 && item.value.trim().length > 0
     );
-  }, [hormoneValues, metabolicValues, nutritionalValues, cbcValues, confirmVerifiedLabs, pendingOcrReport?.id, router]);
+
+    if (validItems.length === 0) {
+      Alert.alert(
+        'No Lab Values to Save',
+        'Please provide at least one lab test with a test name and numeric result before confirming.'
+      );
+      return;
+    }
+
+    const module = resolveAssessmentPathway(pathway);
+    if (!module) { setSaveError('Confirm your profile pathway before saving labs.'); return; }
+    submitting.current = true;
+    setSaving(true);
+
+    try {
+      const allRows: ClinicalLabRow[] = validItems.map((item) => ({
+        id: item.id.includes('-') && item.id.length >= 32 ? item.id : generateClientUuid(),
+        testName: item.name.trim(),
+        category: (item.category as any) || 'Other',
+        value: item.value.trim(),
+        unit: item.unit.trim(),
+        referenceRange: item.refRange.trim(),
+        status: item.displayStatus,
+        source: item.source,
+        confidence: item.confidence,
+        userVerified: true,
+      }));
+
+      const result = await submitVerifiedLabWorkflow({ rows: allRows, module, reportId: pendingOcrReport?.id, checkpoint: checkpoint.current, persist: confirmVerifiedLabs, refresh: refreshAssessment });
+      if (result.assessed) router.push({ pathname: '/(app)/tier-progress', params: result.message ? { notice: result.message } : {} });
+      else setSaveError(result.message);
+    } catch (err: any) {
+      setSaving(false);
+      const errMsg = err?.message || 'Failed to save verified report to database. Please try again.';
+      setSaveError(errMsg);
+      Alert.alert('Verification Save Error', errMsg);
+    } finally { submitting.current = false; setSaving(false); }
+  }, [labItems, confirmVerifiedLabs, pendingOcrReport?.id, router, pathway, refreshAssessment]);
 
   const topPad = Math.max(insets.top, 12);
   const bottomPad = Math.max(insets.bottom, 20);
@@ -271,7 +249,7 @@ export default function OcrVerifyScreen() {
       </View>
 
       <ScrollView
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPad + 30 }]}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPad + 40 }]}
         showsVerticalScrollIndicator={false}
       >
         <View style={[styles.mainWrapper, isTablet && styles.tabletWrapper]}>
@@ -286,220 +264,236 @@ export default function OcrVerifyScreen() {
           <View style={styles.warningCallout}>
             <Ionicons name="information-circle" size={20} color="#F43F7D" style={styles.warningIcon} />
             <Text style={styles.warningText}>
-              Review all values carefully. You can edit any field if needed.
+              Review all values carefully. Extracted data is preliminary and unverified until confirmed by you.
             </Text>
           </View>
 
-          {/* ACCORDION SECTIONS */}
-          <View style={styles.accordionContainer}>
-            {/* 1. HORMONE TESTS */}
-            <View style={styles.sectionCard}>
-              <Pressable
-                onPress={() =>
-                  setActiveAccordion((prev) => (prev === 'hormones' ? null : 'hormones'))
-                }
-                style={styles.sectionHeaderRow}
-              >
-                <View style={styles.sectionHeaderLeft}>
-                  <View style={[styles.sectionIconBox, { backgroundColor: '#FDF2F8' }]}>
-                    <Ionicons name="water-outline" size={18} color={themeAccent} />
-                  </View>
-                  <Text style={styles.sectionTitle}>Hormone Tests</Text>
-                </View>
-                <Ionicons
-                  name={activeAccordion === 'hormones' ? 'chevron-up' : 'chevron-down'}
-                  size={18}
-                  color="#94A3B8"
-                />
-              </Pressable>
-
-              {activeAccordion === 'hormones' && (
-                <View style={styles.sectionBody}>
-                  {hormoneValues.map((item) => (
-                    <View key={item.id} style={styles.testRow}>
-                      <View style={styles.testLabelCol}>
-                        <Text style={styles.testNameText}>{item.name}</Text>
-                        <Text style={styles.testRefRange}>{item.refRange}</Text>
-                      </View>
-
-                      <View style={styles.testInputRow}>
-                        <View style={styles.testInputWrapper}>
-                          <TextInput
-                            style={styles.textInput}
-                            keyboardType="numeric"
-                            value={item.value}
-                            onChangeText={(val) => handleUpdateHormone(item.id, val)}
-                          />
-                        </View>
-                        <Text style={styles.testUnitText}>{item.unit}</Text>
-                        <Pressable hitSlop={6} style={styles.editPencilBtn}>
-                          <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
-                        </Pressable>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              )}
+          {/* PERSISTENCE ERROR CALLOUT (IF FAILED) */}
+          {saveError ? (
+            <View style={styles.errorCallout}>
+              <Ionicons name="alert-circle" size={20} color="#DC2626" style={styles.warningIcon} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.errorCalloutTitle}>Save Failed</Text>
+                <Text style={styles.errorCalloutText}>{saveError}</Text>
+              </View>
             </View>
+          ) : null}
 
-            {/* 2. METABOLIC TESTS */}
-            <View style={styles.sectionCard}>
-              <Pressable
-                onPress={() =>
-                  setActiveAccordion((prev) => (prev === 'metabolic' ? null : 'metabolic'))
-                }
-                style={styles.sectionHeaderRow}
-              >
-                <View style={styles.sectionHeaderLeft}>
-                  <View style={[styles.sectionIconBox, { backgroundColor: '#FFF7ED' }]}>
-                    <Ionicons name="bar-chart-outline" size={18} color="#EA580C" />
-                  </View>
-                  <Text style={styles.sectionTitle}>Metabolic Tests</Text>
-                </View>
-                <Ionicons
-                  name={activeAccordion === 'metabolic' ? 'chevron-up' : 'chevron-down'}
-                  size={18}
-                  color="#94A3B8"
-                />
-              </Pressable>
-
-              {activeAccordion === 'metabolic' && (
-                <View style={styles.sectionBody}>
-                  {metabolicValues.map((item) => (
-                    <View key={item.id} style={styles.testRow}>
-                      <View style={styles.testLabelCol}>
-                        <Text style={styles.testNameText}>{item.name}</Text>
-                        <Text style={styles.testRefRange}>{item.refRange}</Text>
-                      </View>
-
-                      <View style={styles.testInputRow}>
-                        <View style={styles.testInputWrapper}>
-                          <TextInput
-                            style={styles.textInput}
-                            keyboardType="numeric"
-                            value={item.value}
-                            onChangeText={(val) => handleUpdateMetabolic(item.id, val)}
-                          />
-                        </View>
-                        <Text style={styles.testUnitText}>{item.unit}</Text>
-                        <Pressable hitSlop={6} style={styles.editPencilBtn}>
-                          <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
-                        </Pressable>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              )}
+          {/* EMPTY STATE IF ZERO RESULTS EXTRACTED */}
+          {labItems.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Ionicons name="document-text-outline" size={48} color="#94A3B8" style={{ marginBottom: 12 }} />
+              <Text style={styles.emptyTitle}>No Test Values Detected</Text>
+              <Text style={styles.emptySubtitle}>
+                The OCR parser did not detect structured clinical tests in this document. You can add tests manually or upload a clearer scan.
+              </Text>
+              <View style={styles.emptyActionsRow}>
+                <Pressable
+                  onPress={() => router.push('/(app)/ocr-upload')}
+                  style={[styles.emptyActionBtn, { borderColor: themeAccent }]}
+                >
+                  <Ionicons name="cloud-upload-outline" size={16} color={themeAccent} style={{ marginRight: 6 }} />
+                  <Text style={[styles.emptyActionText, { color: themeAccent }]}>Upload New Document</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleAddNewItem('Hormones')}
+                  style={[styles.emptyActionBtn, { backgroundColor: themeAccent, borderColor: themeAccent }]}
+                >
+                  <Ionicons name="add" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+                  <Text style={[styles.emptyActionText, { color: '#FFFFFF' }]}>Add Test Item</Text>
+                </Pressable>
+              </View>
             </View>
+          ) : (
+            /* ACCORDION SECTIONS */
+            <View style={styles.accordionContainer}>
+              {CATEGORY_ORDER.map((cat) => {
+                const items = groupedItems[cat.id] || [];
+                const isExpanded = activeAccordion === cat.id;
 
-            {/* 3. NUTRITIONAL TESTS */}
-            <View style={styles.sectionCard}>
-              <Pressable
-                onPress={() =>
-                  setActiveAccordion((prev) => (prev === 'nutritional' ? null : 'nutritional'))
-                }
-                style={styles.sectionHeaderRow}
-              >
-                <View style={styles.sectionHeaderLeft}>
-                  <View style={[styles.sectionIconBox, { backgroundColor: '#F0FDF4' }]}>
-                    <Ionicons name="leaf-outline" size={18} color="#16A34A" />
-                  </View>
-                  <Text style={styles.sectionTitle}>Nutritional Tests</Text>
-                </View>
-                <Ionicons
-                  name={activeAccordion === 'nutritional' ? 'chevron-up' : 'chevron-down'}
-                  size={18}
-                  color="#94A3B8"
-                />
-              </Pressable>
-
-              {activeAccordion === 'nutritional' && (
-                <View style={styles.sectionBody}>
-                  {nutritionalValues.map((item) => (
-                    <View key={item.id} style={styles.testRow}>
-                      <View style={styles.testLabelCol}>
-                        <Text style={styles.testNameText}>{item.name}</Text>
-                        <Text style={styles.testRefRange}>{item.refRange}</Text>
-                      </View>
-
-                      <View style={styles.testInputRow}>
-                        <View style={styles.testInputWrapper}>
-                          <TextInput
-                            style={styles.textInput}
-                            keyboardType="numeric"
-                            value={item.value}
-                            onChangeText={(val) => handleUpdateNutritional(item.id, val)}
-                          />
+                return (
+                  <View key={cat.id} style={styles.sectionCard}>
+                    <Pressable
+                      onPress={() =>
+                        setActiveAccordion((prev) => (prev === cat.id ? null : cat.id))
+                      }
+                      style={styles.sectionHeaderRow}
+                    >
+                      <View style={styles.sectionHeaderLeft}>
+                        <View style={[styles.sectionIconBox, { backgroundColor: cat.bg }]}>
+                          <Ionicons name={cat.icon} size={18} color={cat.color} />
                         </View>
-                        <Text style={styles.testUnitText}>{item.unit}</Text>
-                        <Pressable hitSlop={6} style={styles.editPencilBtn}>
-                          <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
-                        </Pressable>
+                        <Text style={styles.sectionTitle}>{cat.title}</Text>
+                        {items.length > 0 && (
+                          <View style={styles.countBadge}>
+                            <Text style={styles.countBadgeText}>{items.length}</Text>
+                          </View>
+                        )}
                       </View>
-                    </View>
-                  ))}
-                </View>
-              )}
-            </View>
+                      <Ionicons
+                        name={isExpanded ? 'chevron-up' : 'chevron-down'}
+                        size={18}
+                        color="#94A3B8"
+                      />
+                    </Pressable>
 
-            {/* 4. CBC */}
-            <View style={styles.sectionCard}>
-              <Pressable
-                onPress={() =>
-                  setActiveAccordion((prev) => (prev === 'cbc' ? null : 'cbc'))
-                }
-                style={styles.sectionHeaderRow}
-              >
-                <View style={styles.sectionHeaderLeft}>
-                  <View style={[styles.sectionIconBox, { backgroundColor: '#EFF6FF' }]}>
-                    <Ionicons name="fitness-outline" size={18} color="#0284C7" />
+                    {isExpanded && (
+                      <View style={styles.sectionBody}>
+                        {items.length === 0 ? (
+                          <View style={styles.emptyCategoryNotice}>
+                            <Text style={styles.emptyCategoryText}>No tests detected in this category.</Text>
+                            <Pressable
+                              onPress={() => handleAddNewItem(cat.id)}
+                              style={styles.addCategoryTestBtn}
+                            >
+                              <Ionicons name="add-circle-outline" size={16} color={themeAccent} style={{ marginRight: 4 }} />
+                              <Text style={[styles.addCategoryTestText, { color: themeAccent }]}>Add Test</Text>
+                            </Pressable>
+                          </View>
+                        ) : (
+                          items.map((item) => {
+                            const isHigh = item.displayStatus === 'High';
+                            const isLow = item.displayStatus === 'Low';
+                            const isNormal = item.displayStatus === 'Normal';
+
+                            return (
+                              <View key={item.id} style={styles.testCard}>
+                                {/* Top Row: Name + Badges + Delete */}
+                                <View style={styles.testCardHeader}>
+                                  <View style={styles.testTitleWrap}>
+                                    <TextInput
+                                      style={styles.testNameInput}
+                                      value={item.name}
+                                      onChangeText={(text) => handleUpdateField(item.id, { name: text })}
+                                      placeholder="Test Name"
+                                    />
+                                    {/* Source badge */}
+                                    <View
+                                      style={[
+                                        styles.sourceBadge,
+                                        item.source === 'user_edited'
+                                          ? styles.sourceBadgeEdited
+                                          : item.source === 'manual'
+                                          ? styles.sourceBadgeManual
+                                          : styles.sourceBadgeExtracted,
+                                      ]}
+                                    >
+                                      <Text style={styles.sourceBadgeText}>
+                                        {item.source === 'user_edited'
+                                          ? 'Edited'
+                                          : item.source === 'manual'
+                                          ? 'Manual'
+                                         : item.confidence !== undefined
+                                         ? `OCR (${Math.round(item.confidence * 100)}%)`
+                                         : 'OCR'}
+                                      </Text>
+                                    </View>
+                                  </View>
+
+                                  <Pressable
+                                    onPress={() => handleDeleteItem(item.id)}
+                                    style={styles.deleteBtn}
+                                    hitSlop={8}
+                                    accessibilityLabel="Delete item"
+                                  >
+                                    <Ionicons name="trash-outline" size={16} color="#94A3B8" />
+                                  </Pressable>
+                                </View>
+
+                                {/* Middle Row: Value Input + Unit Input + Status Tag */}
+                                <View style={styles.testValueRow}>
+                                  <View style={styles.inputGroup}>
+                                    <Text style={styles.inputLabel}>Value</Text>
+                                    <TextInput
+                                      style={styles.numericInput}
+                                      keyboardType="decimal-pad"
+                                      value={item.value}
+                                      onChangeText={(val) => handleUpdateField(item.id, { value: val })}
+                                      placeholder="0.0"
+                                    />
+                                  </View>
+
+                                  <View style={styles.inputGroupUnit}>
+                                    <Text style={styles.inputLabel}>Unit</Text>
+                                    <TextInput
+                                      style={styles.unitInput}
+                                      value={item.unit}
+                                      onChangeText={(val) => handleUpdateField(item.id, { unit: val })}
+                                      placeholder="Unit"
+                                    />
+                                  </View>
+
+                                  <View style={styles.statusBadgeWrap}>
+                                    <Text style={styles.inputLabel}>Interpretation</Text>
+                                    <View
+                                      style={[
+                                        styles.statusPill,
+                                        isNormal && styles.statusPillNormal,
+                                        isHigh && styles.statusPillHigh,
+                                        isLow && styles.statusPillLow,
+                                        !isNormal && !isHigh && !isLow && styles.statusPillReview,
+                                      ]}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.statusPillText,
+                                          isNormal && styles.statusTextNormal,
+                                          isHigh && styles.statusTextHigh,
+                                          isLow && styles.statusTextLow,
+                                          !isNormal && !isHigh && !isLow && styles.statusTextReview,
+                                        ]}
+                                      >
+                                        {item.displayStatus}
+                                      </Text>
+                                    </View>
+                                  </View>
+                                </View>
+
+                                {/* Bottom Row: Reference Range Input */}
+                                <View style={styles.refRangeRow}>
+                                  <Text style={styles.refRangeLabel}>Reference Interval:</Text>
+                                  <TextInput
+                                    style={styles.refRangeInput}
+                                    value={item.refRange}
+                                    onChangeText={(val) => handleUpdateField(item.id, { refRange: val })}
+                                    placeholder="e.g. 2.4 - 12.6"
+                                  />
+                                </View>
+                              </View>
+                            );
+                          })
+                        )}
+
+                        {items.length > 0 && (
+                          <Pressable
+                            onPress={() => handleAddNewItem(cat.id)}
+                            style={styles.addItemRowBtn}
+                          >
+                            <Ionicons name="add" size={16} color={themeAccent} style={{ marginRight: 4 }} />
+                            <Text style={[styles.addItemRowText, { color: themeAccent }]}>
+                              Add another {cat.title.toLowerCase().replace(' tests', '')}
+                            </Text>
+                          </Pressable>
+                        )}
+                      </View>
+                    )}
                   </View>
-                  <Text style={styles.sectionTitle}>CBC</Text>
-                </View>
-                <Ionicons
-                  name={activeAccordion === 'cbc' ? 'chevron-up' : 'chevron-down'}
-                  size={18}
-                  color="#94A3B8"
-                />
-              </Pressable>
-
-              {activeAccordion === 'cbc' && (
-                <View style={styles.sectionBody}>
-                  {cbcValues.map((item) => (
-                    <View key={item.id} style={styles.testRow}>
-                      <View style={styles.testLabelCol}>
-                        <Text style={styles.testNameText}>{item.name}</Text>
-                        <Text style={styles.testRefRange}>{item.refRange}</Text>
-                      </View>
-
-                      <View style={styles.testInputRow}>
-                        <View style={styles.testInputWrapper}>
-                          <TextInput
-                            style={styles.textInput}
-                            keyboardType="numeric"
-                            value={item.value}
-                            onChangeText={(val) => handleUpdateCbc(item.id, val)}
-                          />
-                        </View>
-                        <Text style={styles.testUnitText}>{item.unit}</Text>
-                        <Pressable hitSlop={6} style={styles.editPencilBtn}>
-                          <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
-                        </Pressable>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              )}
+                );
+              })}
             </View>
-          </View>
-
+          )}
 
           {/* CONFIRM & SAVE CTA */}
           <View style={styles.ctaWrapper}>
             <BioPulseButton
-              title="Confirm & Save"
+              title={saving ? 'Persisting Verified Labs...' : 'Confirm & Save Verified Labs'}
               onPress={handleConfirmSave}
-              style={[styles.confirmBtn, { backgroundColor: themeAccent }]}
+              disabled={saving || labItems.length === 0}
+              style={[
+                styles.confirmBtn,
+                { backgroundColor: themeAccent },
+                (saving || labItems.length === 0) && { opacity: 0.6 },
+              ]}
             />
           </View>
         </View>
@@ -541,150 +535,347 @@ const styles = StyleSheet.create({
   },
   mainWrapper: {
     width: '100%',
-    maxWidth: 460,
   },
   tabletWrapper: {
-    maxWidth: 580,
+    maxWidth: 680,
   },
   titleSection: {
-    marginBottom: 14,
+    marginBottom: 12,
   },
   subtitleText: {
     fontSize: 13,
     color: '#64748B',
-    lineHeight: 19,
+    lineHeight: 18,
   },
   warningCallout: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FDF2F8',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
     borderWidth: 1,
     borderColor: '#FCE7F3',
-    borderRadius: 14,
-    padding: 12,
-    gap: 10,
-    marginBottom: 18,
   },
   warningIcon: {
-    marginTop: 1,
+    marginRight: 10,
   },
   warningText: {
     flex: 1,
     fontSize: 12,
-    color: '#9F1239',
+    color: '#BE185D',
     lineHeight: 16,
     fontWeight: '500',
   },
-  accordionContainer: {
-    gap: 10,
+  errorCallout: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#FEF2F2',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+  },
+  errorCalloutTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#991B1B',
+    marginBottom: 2,
+  },
+  errorCalloutText: {
+    fontSize: 12,
+    color: '#B91C1C',
+    lineHeight: 16,
+  },
+  emptyCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginVertical: 12,
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#1E293B',
+    marginBottom: 6,
+  },
+  emptySubtitle: {
+    fontSize: 13,
+    color: '#64748B',
+    textAlign: 'center',
+    lineHeight: 18,
     marginBottom: 20,
+  },
+  emptyActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    justifyContent: 'center',
+  },
+  emptyActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  emptyActionText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  accordionContainer: {
+    gap: 12,
+    marginBottom: 24,
   },
   sectionCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#F1F5F9',
+    borderColor: '#E2E8F0',
     overflow: 'hidden',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
   },
   sectionHeaderLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    flex: 1,
   },
   sectionIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
+    width: 32,
+    height: 32,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: 10,
   },
   sectionTitle: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
-    color: '#073B72',
+    color: '#0F172A',
+  },
+  countBadge: {
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    marginLeft: 8,
+  },
+  countBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
   },
   sectionBody: {
     paddingHorizontal: 16,
     paddingBottom: 14,
     borderTopWidth: 1,
-    borderTopColor: '#F8FAFC',
+    borderTopColor: '#F1F5F9',
     gap: 10,
   },
-  testRow: {
+  emptyCategoryNotice: {
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  emptyCategoryText: {
+    fontSize: 12,
+    color: '#94A3B8',
+    marginBottom: 8,
+  },
+  addCategoryTestBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  addCategoryTestText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  testCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  testCardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F8FAFC',
+    marginBottom: 8,
   },
-  testLabelCol: {
+  testTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
     flex: 1,
-    marginRight: 8,
+    gap: 8,
   },
-  testNameText: {
-    fontSize: 13,
+  testNameInput: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F172A',
+    flex: 1,
+    paddingVertical: 2,
+  },
+  sourceBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  sourceBadgeExtracted: {
+    backgroundColor: '#E0F2FE',
+  },
+  sourceBadgeEdited: {
+    backgroundColor: '#F3E8FF',
+  },
+  sourceBadgeManual: {
+    backgroundColor: '#F1F5F9',
+  },
+  sourceBadgeText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#0369A1',
+  },
+  deleteBtn: {
+    padding: 4,
+  },
+  testValueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 8,
+  },
+  inputGroup: {
+    flex: 2,
+  },
+  inputGroupUnit: {
+    flex: 1.5,
+  },
+  inputLabel: {
+    fontSize: 10,
+    color: '#64748B',
+    marginBottom: 2,
+    fontWeight: '500',
+  },
+  numericInput: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 14,
     fontWeight: '600',
     color: '#0F172A',
   },
-  testRefRange: {
-    fontSize: 11,
-    color: '#94A3B8',
-    marginTop: 1,
-  },
-  testInputRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  testInputWrapper: {
+  unitInput: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: '#CBD5E1',
     borderRadius: 8,
     paddingHorizontal: 8,
-    height: 34,
-    minWidth: 50,
+    paddingVertical: 6,
+    fontSize: 12,
+    color: '#475569',
+  },
+  statusBadgeWrap: {
+    flex: 2,
+    alignItems: 'flex-start',
+  },
+  statusPill: {
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    alignItems: 'center',
     justifyContent: 'center',
+    width: '100%',
   },
-  textInput: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#073B72',
-    textAlign: 'center',
-    padding: 0,
+  statusPillNormal: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
   },
-  testUnitText: {
+  statusPillHigh: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  statusPillLow: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  statusPillReview: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  statusPillText: {
     fontSize: 11,
-    color: '#64748B',
-    fontWeight: '500',
-    minWidth: 42,
+    fontWeight: '700',
   },
-  editPencilBtn: {
-    padding: 4,
+  statusTextNormal: {
+    color: '#059669',
+  },
+  statusTextHigh: {
+    color: '#DC2626',
+  },
+  statusTextLow: {
+    color: '#2563EB',
+  },
+  statusTextReview: {
+    color: '#D97706',
+  },
+  refRangeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  refRangeLabel: {
+    fontSize: 11,
+    color: '#94A3B8',
+    marginRight: 6,
+  },
+  refRangeInput: {
+    fontSize: 11,
+    color: '#475569',
+    flex: 1,
+    paddingVertical: 2,
+  },
+  addItemRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    marginTop: 4,
+  },
+  addItemRowText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   ctaWrapper: {
     marginTop: 8,
-    marginBottom: 10,
+    width: '100%',
   },
   confirmBtn: {
-    height: 52,
     borderRadius: 14,
-    shadowColor: '#F43F7D',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 2,
+    height: 52,
   },
 });

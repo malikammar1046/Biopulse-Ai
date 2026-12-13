@@ -25,7 +25,10 @@ declare const process: {
  * 4. Falls back safely to 'http://127.0.0.1:8000/api' for local web / iOS simulator.
  */
 export function resolveBackendApiUrl(): string {
-  const envUrl = typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_BACKEND_URL : undefined;
+  const envUrl =
+    typeof process !== 'undefined' && process.env
+      ? process.env.EXPO_PUBLIC_BACKEND_URL
+      : undefined;
   if (envUrl && envUrl.trim().length > 0) {
     let clean = envUrl.trim().replace(/\/+$/, '');
     if (!clean.endsWith('/api')) {

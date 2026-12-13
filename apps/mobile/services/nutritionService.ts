@@ -11,6 +11,7 @@
  */
 
 import { SUPABASE_URL, BACKEND_API_URL, getSupabaseHeaders, getDjangoHeaders, safeRequest, ApiResponse } from './api';
+import { invalidateAdherenceProgress } from './adherenceService';
 
 // ============================================================================
 // TYPES
@@ -58,10 +59,10 @@ export interface NutritionFoodLog {
   mealType: string;
   foodName: string;
   portionDescription: string;
-  calories: number;
-  proteinG: number;
-  carbsG: number;
-  fatG: number;
+  calories: number | null;
+  proteinG: number | null;
+  carbsG: number | null;
+  fatG: number | null;
   loggedAt: string;
   notes?: string;
 }
@@ -70,7 +71,7 @@ export interface LogFoodInput {
   mealType: 'breakfast' | 'lunch' | 'dinner' | 'snack';
   foodName: string;
   portionDescription?: string;
-  calories: number;
+  calories: number | null;
   proteinG?: number;
   carbsG?: number;
   fatG?: number;
@@ -289,10 +290,10 @@ export class NutritionService {
       mealType: row.meal_type,
       foodName: row.food_name,
       portionDescription: row.portion_description || '1 serving',
-      calories: Number(row.calories) || 0,
-      proteinG: Number(row.protein_g) || 0,
-      carbsG: Number(row.carbs_g) || 0,
-      fatG: Number(row.fat_g) || 0,
+      calories: row.calories == null ? null : Number(row.calories),
+      proteinG: row.protein_g == null ? null : Number(row.protein_g),
+      carbsG: row.carbs_g == null ? null : Number(row.carbs_g),
+      fatG: row.fat_g == null ? null : Number(row.fat_g),
       loggedAt: row.logged_at,
       notes: row.notes || '',
     }));
@@ -321,9 +322,9 @@ export class NutritionService {
       food_name: input.foodName,
       portion_description: input.portionDescription || '1 serving',
       calories: input.calories,
-      protein_g: input.proteinG || 0,
-      carbs_g: input.carbsG || 0,
-      fat_g: input.fatG || 0,
+      protein_g: input.proteinG ?? null,
+      carbs_g: input.carbsG ?? null,
+      fat_g: input.fatG ?? null,
       plan_id: input.planId || null,
       plan_meal_id: input.planMealId || null,
       logged_at: input.loggedAt || new Date().toISOString(),
@@ -342,18 +343,19 @@ export class NutritionService {
 
     if (res.error) return { data: null, error: res.error, status: res.status };
 
-    const row = Array.isArray(res.data) && res.data[0] ? res.data[0] : payload;
+    if (!Array.isArray(res.data) || !res.data[0]?.id) return { data: null, error: 'Save confirmation missing. Reload the food diary before retrying.', status: 502 };
+    const row = res.data[0];
     return {
       data: {
-        id: String(row.id || 'nlog_new'),
+        id: String(row.id),
         userId,
         mealType: row.meal_type,
         foodName: row.food_name,
         portionDescription: row.portion_description,
-        calories: Number(row.calories) || 0,
-        proteinG: Number(row.protein_g) || 0,
-        carbsG: Number(row.carbs_g) || 0,
-        fatG: Number(row.fat_g) || 0,
+        calories: row.calories == null ? null : Number(row.calories),
+        proteinG: row.protein_g == null ? null : Number(row.protein_g),
+        carbsG: row.carbs_g == null ? null : Number(row.carbs_g),
+        fatG: row.fat_g == null ? null : Number(row.fat_g),
         loggedAt: row.logged_at,
         notes: row.notes,
       },
@@ -379,7 +381,19 @@ export class NutritionService {
       headers: getSupabaseHeaders(token),
     });
 
+    if (!res.error) invalidateAdherenceProgress();
     return { data: !res.error, error: res.error, status: res.status };
+  }
+
+  static async updateFoodLog(logId: string, token: string, input: LogFoodInput): Promise<ApiResponse<boolean>> {
+    if (!logId || !token) return { data: false, error: 'Sign in to edit logs.', status: 401 };
+    const res = await safeRequest<unknown[]>(`${SUPABASE_URL}/rest/v1/nutrition_food_logs?id=eq.${encodeURIComponent(logId)}`, {
+      method: 'PATCH', headers: { ...getSupabaseHeaders(token), Prefer: 'return=representation' },
+      body: JSON.stringify({ food_name: input.foodName, portion_description: input.portionDescription,
+        calories: input.calories, protein_g: input.proteinG ?? null, carbs_g: input.carbsG ?? null, fat_g: input.fatG ?? null }),
+    });
+    if (!res.error) invalidateAdherenceProgress();
+    return { data: !res.error && !!res.data?.length, error: res.error, status: res.status };
   }
 }
 

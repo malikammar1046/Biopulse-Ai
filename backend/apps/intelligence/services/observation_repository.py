@@ -526,7 +526,7 @@ class ObservationRepository:
         if current_profile is None and state_dict is not None:
             current_profile = state_dict
         user_id_str = _validate_user_id(user_id)
-        norm_module = "male_hypogonadism" if "male" in module else "female_pcos"
+        norm_module = "male_hypogonadism" if module in ("male", "male_hypogonadism") else "female_pcos"
         clinical_state = current_clinical_state or {}
         t1_inputs = clinical_state.get("tier_1_inputs") or {}
         p = current_profile
@@ -670,7 +670,44 @@ class ObservationRepository:
                 if av is not None:
                     candidates[adam_key] = (1.0 if av > 0 else 0.0, "")
 
-        # 3. Determine which metrics genuinely changed and append new observations
+        if not candidates:
+            return []
+
+        client = get_supabase_client(auth_token) if _is_valid_uuid(user_id_str) else None
+        if client:
+            shared_metrics = {"weight_kg", "bmi", "height_cm", "waist_circumference", "waist_hip_ratio"}
+            rows = []
+            for metric_key, (value, unit) in candidates.items():
+                if value is None:
+                    continue
+                definition = get_metric_definition(metric_key)
+                exact = definition and definition.value_type in ("boolean_symptom", "ordinal_symptom", "categorical")
+                precision = definition.display_precision if definition else 1
+                rows.append({
+                    "metric_key": metric_key,
+                    "module": "shared" if metric_key in shared_metrics else norm_module,
+                    "value": value,
+                    "unit": unit or (definition.unit if definition else ""),
+                    "tolerance": 0 if exact else 0.5 * (10.0 ** -precision),
+                })
+            timestamp = observed_at
+            if isinstance(timestamp, datetime):
+                timestamp = (timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)).isoformat()
+            try:
+                response = client.rpc("sync_screening_metric_observations", {
+                    "p_user_id": user_id_str,
+                    "p_module": norm_module,
+                    "p_candidates": rows,
+                    "p_observed_at": timestamp,
+                    "p_source": source,
+                }).execute()
+                return response.data or []
+            except Exception as exc:
+                # Support rolling deployments until the database migration lands.
+                if getattr(exc, "code", None) not in ("PGRST202", "42883"):
+                    raise
+
+        # SQLite and deployments awaiting the batch RPC use the existing path.
         newly_recorded: list[dict[str, Any]] = []
 
         for metric_key, (current_val, unit) in candidates.items():

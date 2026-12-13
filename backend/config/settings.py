@@ -33,7 +33,15 @@ if str(PCOS_ML_DIR) not in sys.path:
     sys.path.insert(0, str(PCOS_ML_DIR))
 
 # Load .env from repo root
-load_dotenv(REPO_ROOT / ".env")
+# Explicit local launches must not merge credentials from the hosted root .env.
+_env_file = os.environ.get("PMOSENSE_ENV_FILE")
+if _env_file:
+    _env_path = Path(_env_file).resolve()
+    if not _env_path.is_file():
+        raise RuntimeError("The explicitly selected environment file does not exist.")
+    load_dotenv(_env_path, override=True)
+else:
+    load_dotenv(REPO_ROOT / ".env")
 
 # ---------------------------------------------------------------------------
 # Core settings

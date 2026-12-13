@@ -10,6 +10,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useFocusEffect } from 'expo-router';
 import { useAuth } from '../features/authentication';
 import { useHealthStore, HealthPathway } from '../store/healthStore';
 import {
@@ -33,6 +34,7 @@ export function useDashboardData(pathwayOverride?: HealthPathway): UseDashboardD
   const { user, isAuthenticated, isLoading } = useAuth();
   const {
     pathway: storePathway,
+    screening: storeScreening,
     updateScreeningAssessment,
     updateCycle,
     updateProfile,
@@ -95,14 +97,27 @@ export function useDashboardData(pathwayOverride?: HealthPathway): UseDashboardD
 
         // Synchronize with global HealthStore so other screens reflect changes
         if (freshData.assessment.hasAssessment && freshData.assessment.probabilityPercent !== null) {
+          const resolvedProb = typeof freshData.assessment.probability === 'number'
+            ? freshData.assessment.probability
+            : freshData.assessment.probabilityPercent / 100;
           updateScreeningAssessment({
+            assessmentId: freshData.assessment.assessmentId,
+            patientId: freshData.assessment.patientId,
+            module: freshData.assessment.module,
+            probability: resolvedProb,
             probabilityPercent: freshData.assessment.probabilityPercent,
+            threshold: freshData.assessment.threshold,
             riskCategory: freshData.assessment.riskCategory || 'lower',
             riskBand: (freshData.assessment.riskLabel as any) || 'Lower Risk',
             tier: freshData.assessment.tier,
             tierStatus: freshData.assessment.tierStatus,
             lastAssessedDate: freshData.assessment.lastAssessedDate || 'Recent',
+            createdAt: freshData.assessment.createdAt,
+            summaryText: freshData.assessment.summaryText,
+            disclaimer: freshData.assessment.disclaimer,
+            modelName: freshData.assessment.modelName,
             topFactors: freshData.assessment.topFactors,
+            allFactors: freshData.assessment.allFactors || freshData.assessment.topFactors,
           });
         }
 
@@ -144,7 +159,15 @@ export function useDashboardData(pathwayOverride?: HealthPathway): UseDashboardD
 
   useEffect(() => {
     loadData(false);
-  }, [user?.id, user?.accessToken, isAuthenticated, isLoading, activePathway]);
+  }, [user?.id, user?.accessToken, isAuthenticated, isLoading, activePathway, storeScreening.assessmentId, storeScreening.tierStatus]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (isAuthenticated && user?.id && user?.accessToken) {
+        void loadData(false);
+      }
+    }, [isAuthenticated, user?.id, user?.accessToken, loadData])
+  );
 
   const refresh = useCallback(async () => {
     await loadData(true);

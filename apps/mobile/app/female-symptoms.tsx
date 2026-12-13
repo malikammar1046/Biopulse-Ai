@@ -52,7 +52,7 @@ export default function FemaleSymptomsScreen() {
 
   // Local selection state (defaults to previously saved or common signs)
   const [selectedIds, setSelectedIds] = useState<string[]>(
-    symptoms.length > 0 ? symptoms : ['weight_gain', 'hirsutism', 'skin_darkening', 'pimples_acne', 'irregular_periods']
+    symptoms
   );
 
   const bottomPad = Math.max(insets.bottom, 20);

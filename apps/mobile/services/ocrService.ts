@@ -9,6 +9,7 @@
  * as trusted clinical data without explicit user review and confirmation.
  */
 
+import { Platform } from 'react-native';
 import { BACKEND_API_URL, ApiResponse } from './api';
 
 // ============================================================================
@@ -35,7 +36,7 @@ export interface ExtractedLabResult {
   reference_range: string;
   reference_low?: number | null;
   reference_high?: number | null;
-  confidence: number;
+  confidence?: number;
   requires_review: boolean;
   status: 'within_range' | 'outside_range' | 'needs_review' | 'insufficient_info' | string;
   source_text?: string;
@@ -47,7 +48,7 @@ export interface OcrDocumentMeta {
   filename: string;
   total_pages: number;
   has_selectable_text: boolean;
-  avg_confidence: number;
+  avg_confidence?: number;
   engine: string;
 }
 
@@ -130,7 +131,7 @@ export function categorizeTestName(name: string): LabCategory {
     return 'Liver & Renal';
   }
 
-  if (n.includes('tsh') || n.includes('ft3') || n.includes('ft4') || n.includes('thyroid')) {
+  if (n.includes('tsh') || n.includes('thyroid') || n.includes('ft3') || n.includes('ft4') || n.includes('t3') || n.includes('t4') || n.includes('thyroxine')) {
     return 'Thyroid';
   }
 
@@ -150,7 +151,7 @@ export class OcrService {
    */
   static async uploadDocument(
     token: string,
-    fileUri: string,
+    fileUri: string | Blob,
     fileName = 'lab_report.jpg',
     mimeType = 'image/jpeg',
     fileSizeBytes?: number
@@ -186,11 +187,36 @@ export class OcrService {
 
     try {
       const formData = new FormData();
-      formData.append('file', {
-        uri: fileUri,
-        name: fileName,
-        type: mimeType,
-      } as any);
+
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        // In browser / Expo Web, convert fileUri to real Blob/File for authentic multipart upload
+        if (typeof fileUri !== 'string') {
+          formData.append('file', fileUri, fileName);
+        } else if (fileUri.startsWith('blob:') || fileUri.startsWith('data:')) {
+          const resp = await fetch(fileUri);
+          const blob = await resp.blob();
+          formData.append('file', blob, fileName);
+        } else {
+          try {
+            const resp = await fetch(fileUri);
+            const blob = await resp.blob();
+            formData.append('file', blob, fileName);
+          } catch {
+            formData.append('file', {
+              uri: fileUri,
+              name: fileName,
+              type: mimeType,
+            } as any);
+          }
+        }
+      } else {
+        // Native React Native (Android / iOS)
+        formData.append('file', {
+          uri: fileUri,
+          name: fileName,
+          type: mimeType,
+        } as any);
+      }
 
       const url = `${BACKEND_API_URL}/v1/health/ocr/`;
       const res = await fetch(url, {
@@ -238,7 +264,7 @@ export class OcrService {
           reference_range: r.reference_range || '',
           reference_low: r.reference_low ?? null,
           reference_high: r.reference_high ?? null,
-          confidence: typeof r.confidence === 'number' ? r.confidence : 0.95,
+          ...(typeof r.confidence === 'number' ? { confidence: r.confidence } : {}),
           requires_review: Boolean(r.requires_review ?? true),
           status: r.status || 'within_range',
           source_text: r.source_text || '',
@@ -253,7 +279,9 @@ export class OcrService {
           filename: json.document?.filename || fileName,
           total_pages: json.document?.total_pages || 1,
           has_selectable_text: Boolean(json.document?.has_selectable_text),
-          avg_confidence: json.document?.avg_confidence ?? 0.95,
+          ...(typeof json.document?.avg_confidence === 'number'
+            ? { avg_confidence: json.document.avg_confidence }
+            : {}),
           engine: json.document?.engine || 'PaddleOCR PP-OCRv4 (ONNX)',
         },
         results: normalizedResults,

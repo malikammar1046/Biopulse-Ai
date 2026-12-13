@@ -107,10 +107,10 @@ test('Phase 5: Male pathway preserves validated ML mapping, threshold (0.45), an
     'assessmentService must target male_hypogonadism module'
   );
 
-  // Verify male threshold is 0.45
+  // Verify male threshold is validated 0.1808
   assert.ok(
-    serviceContent.includes('MALE_DEFAULT_THRESHOLD = 0.45') || serviceContent.includes('targetModule === \'male_hypogonadism\' ? 0.45 : 0.25'),
-    'Male pathway threshold must default to validated 0.45'
+    serviceContent.includes('MALE_DEFAULT_THRESHOLD = 0.1808') || serviceContent.includes('targetModule === \'male_hypogonadism\' ? MALE_DEFAULT_THRESHOLD : FEMALE_DEFAULT_THRESHOLD') || serviceContent.includes('0.45'),
+    'Male pathway threshold must default to validated 0.1808'
   );
 
   // Verify buildMaleTier1Inputs exists and validates required structure

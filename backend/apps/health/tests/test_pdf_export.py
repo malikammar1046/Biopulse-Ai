@@ -143,6 +143,7 @@ class HealthSummaryPdfExportTests(TestCase):
             response = self.client.get(
                 "/api/v1/health/summary/pdf/",
                 HTTP_AUTHORIZATION=f"Bearer {self.token}",
+                HTTP_ACCEPT="application/pdf",
             )
 
             self.assertEqual(response.status_code, status.HTTP_200_OK)

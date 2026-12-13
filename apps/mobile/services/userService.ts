@@ -52,15 +52,20 @@ export async function fetchUserProfileFromDb(
       const row = rows[0];
       const emerg = Array.isArray(row.emergency_contacts) && row.emergency_contacts[0] ? row.emergency_contacts[0] : {};
 
-      // Compute age from date_of_birth
+      // Compute age from date_of_birth (parse YYYY-MM-DD locally to avoid UTC off-by-one shifts)
       let age = 0;
       if (row.date_of_birth) {
-        const birthDate = new Date(row.date_of_birth);
-        const today = new Date();
-        age = today.getFullYear() - birthDate.getFullYear();
-        const m = today.getMonth() - birthDate.getMonth();
-        if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
-          age--;
+        const dobMatch = String(row.date_of_birth).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (dobMatch) {
+          const bYear = Number(dobMatch[1]);
+          const bMonth = Number(dobMatch[2]);
+          const bDay = Number(dobMatch[3]);
+          const today = new Date();
+          age = today.getFullYear() - bYear;
+          const m = today.getMonth() + 1 - bMonth;
+          if (m < 0 || (m === 0 && today.getDate() < bDay)) {
+            age--;
+          }
         }
       }
 
@@ -77,20 +82,20 @@ export async function fetchUserProfileFromDb(
         pathway: row.pathway || null,
         isOnboarded: Boolean(row.is_onboarded),
         bloodType: row.blood_type || '',
-        maritalStatus: row.marital_status || 'Single',
-        pregnancyStatus: row.is_pregnant ? 'Currently Pregnant' : 'Not Pregnant',
+        maritalStatus: row.marital_status || '',
+        pregnancyStatus: row.is_pregnant === true ? 'Currently Pregnant' : row.is_pregnant === false ? 'Not Pregnant' : undefined,
         emergencyContactName: emerg.name || row.emergency_contact_name || '',
         emergencyContactPhone: emerg.phone || row.emergency_contact_phone || '',
         emergencyContactRelationship: emerg.relationship || row.emergency_contact_relationship || '',
         profilePhotoUrl: row.avatar_url || '',
-        cycleLength: row.cycle_length || '28',
-        periodDuration: Number(row.period_duration) || 5,
+        cycleLength: row.cycle_length || '',
+        periodDuration: Number(row.period_duration) || 0,
         lastPeriodDate: row.last_period_date || '',
-        periodRegularity: row.period_regularity || 'regular',
+        periodRegularity: row.period_regularity || '',
         commonSymptoms: Array.isArray(row.common_symptoms) ? row.common_symptoms : [],
-        sleepHours: Number(row.sleep_hours) || 7,
-        fastFoodIntake: row.fast_food_intake || 'occasionally',
-        regularExercise: row.regular_exercise !== null ? Boolean(row.regular_exercise) : true,
+        sleepHours: Number(row.sleep_hours) || 0,
+        fastFoodIntake: row.fast_food_intake || '',
+        regularExercise: typeof row.regular_exercise === 'boolean' ? row.regular_exercise : undefined,
       };
     }
   } catch (err) {
@@ -115,8 +120,8 @@ export async function updateUserProfileInDb(
 
   if (partial.fullName !== undefined) payload.full_name = partial.fullName;
   if (partial.full_name !== undefined) payload.full_name = partial.full_name;
-  if (partial.dateOfBirth !== undefined) payload.date_of_birth = partial.dateOfBirth;
-  if (partial.date_of_birth !== undefined) payload.date_of_birth = partial.date_of_birth;
+  if (partial.dateOfBirth) payload.date_of_birth = partial.dateOfBirth;
+  if (partial.date_of_birth) payload.date_of_birth = partial.date_of_birth;
   if (partial.heightCm !== undefined) payload.height_cm = partial.heightCm;
   if (partial.height_cm !== undefined) payload.height_cm = partial.height_cm;
   if (partial.weightKg !== undefined) payload.weight_kg = partial.weightKg;
@@ -126,7 +131,12 @@ export async function updateUserProfileInDb(
   if (partial.hipCm !== undefined) payload.hip_cm = partial.hipCm;
   if (partial.hip_cm !== undefined) payload.hip_cm = partial.hip_cm;
   if (partial.gender !== undefined) payload.gender = partial.gender;
-  if (partial.pathway !== undefined) payload.pathway = partial.pathway;
+  if (partial.pathway !== undefined) {
+    const rawPathway = String(partial.pathway).trim().toLowerCase();
+    if (rawPathway === 'female' || rawPathway === 'female_pcos') payload.pathway = 'female';
+    else if (rawPathway === 'male' || rawPathway === 'male_hypogonadism') payload.pathway = 'male';
+    else if (rawPathway === 'general') payload.pathway = 'general';
+  }
   if (partial.isOnboarded !== undefined) payload.is_onboarded = partial.isOnboarded;
   if (partial.is_onboarded !== undefined) payload.is_onboarded = partial.is_onboarded;
   if (partial.maritalStatus !== undefined) payload.marital_status = partial.maritalStatus;
@@ -139,8 +149,8 @@ export async function updateUserProfileInDb(
   if (partial.cycle_length !== undefined) payload.cycle_length = String(partial.cycle_length);
   if (partial.periodDuration !== undefined) payload.period_duration = Number(partial.periodDuration);
   if (partial.period_duration !== undefined) payload.period_duration = Number(partial.period_duration);
-  if (partial.lastPeriodDate !== undefined) payload.last_period_date = partial.lastPeriodDate;
-  if (partial.last_period_date !== undefined) payload.last_period_date = partial.last_period_date;
+  if (partial.lastPeriodDate) payload.last_period_date = partial.lastPeriodDate;
+  if (partial.last_period_date) payload.last_period_date = partial.last_period_date;
   if (partial.periodRegularity !== undefined) payload.period_regularity = partial.periodRegularity;
   if (partial.period_regularity !== undefined) payload.period_regularity = partial.period_regularity;
   if (partial.commonSymptoms !== undefined) payload.common_symptoms = partial.commonSymptoms;
@@ -239,15 +249,14 @@ export async function completeOnboardingInDb(
     is_onboarded: true,
   };
 
+  if (!userId || !token) return false;
+  const saved = await updateUserProfileInDb(userId, token, payload);
+  if (!saved) return false;
   try {
     await persistentStorage.setItem(`biopulse_onboarding_completed_${userId}`, 'true');
     await persistentStorage.removeItem(`biopulse_onboarding_draft_${userId}`);
-  } catch (err) {
-    // Ignore cache error
-  }
-
-  if (token) {
-    return updateUserProfileInDb(userId, token, payload);
+  } catch {
+    // Server confirmation remains authoritative if the cache is unavailable.
   }
   return true;
 }
@@ -276,8 +285,14 @@ export async function fetchOnboardingDraft(
     try {
       const dbProfile = await fetchUserProfileFromDb(userId, token);
       if (dbProfile) {
+        // New profiles contain SQL defaults, not confirmed questionnaire answers.
+        // Only a saved local draft may restore those answers before onboarding.
+        const baseline = { ...dbProfile } as Record<string, any>;
+        if (!dbProfile.isOnboarded) {
+          for (const key of ['cycleLength', 'periodDuration', 'periodRegularity', 'commonSymptoms', 'maritalStatus', 'pregnancyStatus', 'sleepHours', 'fastFoodIntake', 'regularExercise', 'activityLevel']) delete baseline[key];
+        }
         draftData = {
-          ...dbProfile,
+          ...baseline,
           ...draftData, // local modifications take priority if newer
         };
       }

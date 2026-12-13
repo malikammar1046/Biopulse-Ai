@@ -93,16 +93,16 @@ export default function ProfileScreen() {
           { text: 'Cancel', style: 'cancel' },
           {
             text: 'Save',
-            onPress: (val) => {
+            onPress: async (val) => {
               if (val) {
                 const parts = val.split(',');
                 const newName = parts[0]?.trim() || emergencyContact.name;
                 const newPhone = parts[1]?.trim() || emergencyContact.phone;
-                setEmergencyContact({ name: newName, phone: newPhone });
-                updateProfile({
+                const saved = await updateProfile({
                   emergencyContactName: newName,
                   emergencyContactPhone: newPhone,
                 });
+                if (saved) setEmergencyContact({ name: newName, phone: newPhone });
               }
             },
           },
@@ -131,18 +131,16 @@ export default function ProfileScreen() {
           {
             text: 'Use Default Avatar',
             style: 'destructive',
-            onPress: () => {
-              setAvatarUrl('');
-              updateProfile({ profilePhotoUrl: '' });
+            onPress: async () => {
+              if (await updateProfile({ profilePhotoUrl: '' })) setAvatarUrl('');
             },
           },
           { text: 'Cancel', style: 'cancel' },
           {
             text: 'Save Photo',
-            onPress: (url) => {
+            onPress: async (url) => {
               const cleaned = url?.trim() || '';
-              setAvatarUrl(cleaned);
-              updateProfile({ profilePhotoUrl: cleaned });
+              if (await updateProfile({ profilePhotoUrl: cleaned })) setAvatarUrl(cleaned);
             },
           },
         ],
@@ -167,13 +165,13 @@ export default function ProfileScreen() {
           { text: 'Cancel', style: 'cancel' },
           {
             text: 'Save',
-            onPress: (val) => {
+            onPress: async (val) => {
               if (val) {
                 const [hStr, wStr] = val.split(',').map((s) => s.trim());
                 const h = parseFloat(hStr);
                 const w = parseFloat(wStr);
                 if (h > 0 && w > 0) {
-                  updateProfile({ heightCm: h, weightKg: w });
+                  await updateProfile({ heightCm: h, weightKg: w });
                 }
               }
             },

@@ -1,16 +1,16 @@
 {
-  "version": "1.0.0",
-  "versionCode": 100,
+  "version": "1.0.2",
+  "versionCode": 102,
   "appName": "BioPulse AI",
   "filename": "biopulse-ai-v1.0.0.apk",
   "downloadUrl": "/downloads/biopulse-ai-v1.0.0.apk",
   "latestUrl": "/downloads/biopulse-ai-latest.apk",
-  "fileSizeBytes": 82115572,
-  "fileSizeFormatted": "78.3 MB",
-  "sha256": "836331db4bac961106dbe7176fd6d3cc5a7dc7400abca68750310691f04a7953",
+  "fileSizeBytes": 71387252,
+  "fileSizeFormatted": "68.1 MB",
+  "sha256": "5827e4c8d81b077ade9c8a3fc33a75366dce3c791954854c9604f878eecf76c0",
   "minAndroidVersion": "8.0 (Oreo, API 26)",
   "targetAndroidVersion": "14.0 (API 34)",
-  "architecture": "Universal (ARM64, ARMv7, x86_64)",
-  "releaseDate": "October 10, 2026",
-  "releaseType": "Production Release (Signed APK)"
+  "architecture": "Universal (ARM64, ARMv7, x86, x86_64)",
+  "releaseDate": "2026-12-06",
+  "releaseType": "Cloud Standalone Production APK (v2+v3)"
 }

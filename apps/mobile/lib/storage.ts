@@ -30,7 +30,7 @@ function getFilePath(key: string): string | null {
 }
 
 export const persistentStorage = {
-  async getItem(key: string): Promise<string | null> {
+  async getItem(key: string, strict = false): Promise<string | null> {
     if (Platform.OS === 'web') {
       try {
         if (typeof localStorage !== 'undefined') {
@@ -53,6 +53,7 @@ export const persistentStorage = {
         }
         return null;
       } catch (err) {
+        if (strict) throw err;
         console.warn(`[BioPulse Storage] Error reading ${key} from file:`, err);
       }
     }
@@ -84,7 +85,7 @@ export const persistentStorage = {
     }
   },
 
-  async removeItem(key: string): Promise<void> {
+  async removeItem(key: string, strict = false): Promise<void> {
     delete memoryCache[key];
 
     if (Platform.OS === 'web') {
@@ -92,7 +93,8 @@ export const persistentStorage = {
         if (typeof localStorage !== 'undefined') {
           localStorage.removeItem(key);
         }
-      } catch {
+      } catch (err) {
+        if (strict) throw err;
         // Ignore
       }
       return;
@@ -106,6 +108,7 @@ export const persistentStorage = {
           await FileSystem.deleteAsync(filePath, { idempotent: true });
         }
       } catch (err) {
+        if (strict) throw err;
         console.warn(`[BioPulse Storage] Error deleting ${key} file:`, err);
       }
     }

@@ -42,12 +42,12 @@ export default function MaleBasicHealthScreen() {
   const { basicInfo, updateBasicInfo } = useMaleOnboarding();
 
   // Local interactive form state
-  const [age, setAge] = useState<string>(String(basicInfo.age || 32));
-  const [heightVal, setHeightVal] = useState<string>(String(basicInfo.heightCm || 178));
+  const [age, setAge] = useState<string>(basicInfo.age ? String(basicInfo.age) : '');
+  const [heightVal, setHeightVal] = useState<string>(basicInfo.heightCm ? String(basicInfo.heightCm) : '');
   const [heightUnit, setHeightUnit] = useState<'cm' | 'ft'>('cm');
-  const [weightVal, setWeightVal] = useState<string>(String(basicInfo.weightKg || 76));
+  const [weightVal, setWeightVal] = useState<string>(basicInfo.weightKg ? String(basicInfo.weightKg) : '');
   const [weightUnit, setWeightUnit] = useState<'kg' | 'lbs'>('kg');
-  const [waistVal, setWaistVal] = useState<string>(String(basicInfo.waistCm || 86));
+  const [waistVal, setWaistVal] = useState<string>(basicInfo.waistCm ? String(basicInfo.waistCm) : '');
 
   // Safe bidirectional unit toggle handlers
   const handleSetHeightUnit = useCallback((targetUnit: 'cm' | 'ft') => {
@@ -80,23 +80,24 @@ export default function MaleBasicHealthScreen() {
 
   // Compute Height in CM
   const heightCm = useMemo(() => {
-    const raw = parseFloat(heightVal) || 178;
+    const raw = parseFloat(heightVal) || 0;
     return heightUnit === 'cm' ? Math.round(raw) : Math.round(raw * 30.48);
   }, [heightVal, heightUnit]);
 
   // Compute Weight in KG
   const weightKg = useMemo(() => {
-    const raw = parseFloat(weightVal) || 76;
+    const raw = parseFloat(weightVal) || 0;
     return weightUnit === 'kg' ? Math.round(raw) : Math.round(raw * 0.453592);
   }, [weightVal, weightUnit]);
 
-  const waistCm = useMemo(() => parseFloat(waistVal) || 86, [waistVal]);
+  const waistCm = useMemo(() => parseFloat(waistVal) || 0, [waistVal]);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   // Live BMI calculation
   const { bmi, bmiCategory, bmiColor, bmiBadgeBg, bmiPercentPosition } = useMemo(() => {
     const heightM = heightCm / 100;
     const computedBmi =
-      heightM > 0 ? parseFloat((weightKg / (heightM * heightM)).toFixed(1)) : 24.0;
+      heightM > 0 ? parseFloat((weightKg / (heightM * heightM)).toFixed(1)) : 0;
 
     let category = 'Normal range';
     let color = '#10B981';
@@ -106,7 +107,7 @@ export default function MaleBasicHealthScreen() {
     const clamped = Math.max(15, Math.min(35, computedBmi));
     const percent = ((clamped - 15) / 20) * 100;
 
-    if (computedBmi < 18.5) {
+    if (!heightCm || !weightKg) { category = 'Enter measurements'; } else if (computedBmi < 18.5) {
       category = 'Underweight';
       color = '#3B82F6';
       badgeBg = '#EFF6FF';
@@ -134,17 +135,24 @@ export default function MaleBasicHealthScreen() {
   }, [heightCm, weightKg]);
 
   const handleContinue = useCallback(() => {
+    setValidationError(null);
     const parsedAge = parseInt(age, 10);
-    if (!parsedAge || parsedAge < 18 || parsedAge > 120) {
-      Alert.alert('Invalid Age', 'Please enter a valid age between 18 and 120.');
+    if (!parsedAge || parsedAge < 19 || parsedAge > 60) {
+      const msg = 'Please enter a valid age between 19 and 60 years for validated male hypogonadism screening.';
+      setValidationError(msg);
+      Alert.alert('Invalid Age', msg);
       return;
     }
-    if (heightCm < 80 || heightCm > 250) {
-      Alert.alert('Invalid Height', 'Please enter a valid height between 80 cm and 250 cm.');
+    if (heightCm < 100 || heightCm > 240) {
+      const msg = 'Please enter a valid height between 100 cm and 240 cm.';
+      setValidationError(msg);
+      Alert.alert('Invalid Height', msg);
       return;
     }
-    if (weightKg < 25 || weightKg > 300) {
-      Alert.alert('Invalid Weight', 'Please enter a valid weight between 25 kg and 300 kg.');
+    if (weightKg < 30 || weightKg > 250) {
+      const msg = 'Please enter a valid weight between 30 kg and 250 kg.';
+      setValidationError(msg);
+      Alert.alert('Invalid Weight', msg);
       return;
     }
 
@@ -189,6 +197,7 @@ export default function MaleBasicHealthScreen() {
             <View style={styles.textInputContainer}>
               <TextInput
                 style={styles.textInputField}
+                accessibilityLabel="Male age input"
                 value={age}
                 onChangeText={setAge}
                 keyboardType="numeric"
@@ -205,6 +214,7 @@ export default function MaleBasicHealthScreen() {
               <View style={[styles.textInputContainer, { flex: 1, marginRight: 10 }]}>
                 <TextInput
                   style={styles.textInputField}
+                  accessibilityLabel="Male height input"
                   value={heightVal}
                   onChangeText={setHeightVal}
                   keyboardType="numeric"
@@ -239,6 +249,7 @@ export default function MaleBasicHealthScreen() {
               <View style={[styles.textInputContainer, { flex: 1, marginRight: 10 }]}>
                 <TextInput
                   style={styles.textInputField}
+                  accessibilityLabel="Male weight input"
                   value={weightVal}
                   onChangeText={setWeightVal}
                   keyboardType="numeric"
@@ -272,6 +283,7 @@ export default function MaleBasicHealthScreen() {
             <View style={styles.textInputContainer}>
               <TextInput
                 style={styles.textInputField}
+                accessibilityLabel="Male waist input"
                 value={waistVal}
                 onChangeText={setWaistVal}
                 keyboardType="numeric"
@@ -290,7 +302,7 @@ export default function MaleBasicHealthScreen() {
               </View>
             </View>
 
-            <Text style={styles.bmiNumber}>{bmi.toFixed(1)}</Text>
+            <Text style={styles.bmiNumber}>{bmi > 0 ? bmi.toFixed(1) : '—'}</Text>
 
             {/* 4-Band Color Gauge Bar with Needle */}
             <View style={styles.gaugeBarWrapper}>
@@ -347,6 +359,11 @@ export default function MaleBasicHealthScreen() {
 
           {/* 7. PRIMARY CTA */}
           <View style={styles.ctaWrapper}>
+            {validationError && (
+              <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{validationError}</Text>
+              </View>
+            )}
             <BioPulseButton
               title="Continue"
               variant="male"

@@ -104,7 +104,6 @@ import {
   invalidateLongitudinalCache,
   setLongitudinalAuthUserId,
 } from '../services/intelligenceService';
-import { lifestyleService } from '../services/lifestyleService';
 
 import { useAuth } from './AuthContext';
 import type { AdaptiveHealthProfile, ADAMQuestionnaireState } from '../types/adaptiveScreening';
@@ -2838,83 +2837,13 @@ export const UserHealthProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           };
         }
 
-        onProgress?.('syncing_timeline');
-        logTs('active_fetch_start');
-
-        const targetModule = pathway === 'male' ? 'male_hypogonadism' : 'female_pcos';
-        let confirmedActive: ProgressiveAssessment | null = null;
-
-        // Bounded retry (0ms, 250ms, 500ms, 1000ms - max 4 checks, total <= 2s)
-        const retryDelays = [0, 250, 500, 1000];
-        for (let attempt = 0; attempt < retryDelays.length; attempt++) {
-          if (attempt > 0) {
-            await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
-          }
-          const fetched = await fetchActiveAssessment(true, targetModule, targetUserId);
-          if (
-            fetched &&
-            fetched.has_assessment !== false &&
-            (fetched.probability !== undefined || fetched.probability_percent !== undefined)
-          ) {
-            confirmedActive = fetched;
-            break;
-          }
-        }
-
-        const authoritativeResult = confirmedActive || assessment;
-        logTs('active_synced');
-
-        // Confirm patient clinical state queryability
-        try {
-          await fetchClinicalState(targetModule);
-          logTs('clinical_state_synced');
-        } catch (csErr) {
-          console.warn('[UserHealthContext] Clinical state confirmation notice:', csErr);
-        }
-
-        const mutationSeq = ++latestSequenceIdRef.current;
-        const currentState: AssessmentSyncState = {
-          activeAssessment,
-          assessmentHistory,
-          latestSequenceId: latestSequenceIdRef.current,
-          activeProgressionId: activeProgressionIdRef.current,
-        };
-        const transition = applyMutationResult(currentState, mutationSeq, authoritativeResult, targetUserId);
-        if (transition.accepted) {
-          setActiveAssessment(transition.nextState.activeAssessment);
-          setMlAssessment(transition.nextState.activeAssessment as unknown as IntelligenceAssessment);
-          setAssessmentHistory(transition.nextState.assessmentHistory);
-          activeProgressionIdRef.current = transition.nextState.activeProgressionId;
-        }
-
-        setAssessmentLoading(false);
-        setMlAssessmentLoading(false);
-
-        // Pre-warm longitudinal health and lifestyle recommendations concurrently
-        onProgress?.('preparing_guidance');
-        logTs('prewarm_guidance_start');
+        // submitTier1 already applies the persisted result to the shared store.
+        // Destination views load their timeline and guidance through their own queries.
         invalidateLongitudinalHealth();
-        try {
-          const pathwaySlug = pathway === 'male' ? 'androsense' : 'ovasense';
-          await Promise.allSettled([
-            getLongitudinalHealth('90d', targetModule),
-            lifestyleService.getRecommendations(pathwaySlug),
-          ]);
-          logTs('prewarm_guidance_complete');
-        } catch (warmupErr) {
-          console.warn('[UserHealthContext] Pre-warm non-blocking notice:', warmupErr);
-        }
-
         setPostOnboardingReadiness('ready');
 
-        try {
-          window.dispatchEvent(new CustomEvent('biopulse:longitudinal-refresh'));
-        } catch {
-          // ignore
-        }
-
         logTs('finalization_completed_successfully');
-        return { success: true, assessment: authoritativeResult };
+        return { success: true, assessment };
       } catch (err: any) {
         logTs(`finalization_error: ${err?.message || err}`);
         setPostOnboardingReadiness('error');
@@ -2932,9 +2861,7 @@ export const UserHealthProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       saveOnboardingProfile,
       submitMaleTier1,
       submitTier1,
-      activeAssessment,
-      assessmentHistory,
-      fetchClinicalState,
+      invalidateLongitudinalHealth,
     ]
   );
 

@@ -21,15 +21,15 @@ ADD COLUMN IF NOT EXISTS invite_email TEXT;
 
 UPDATE public.care_circle_invitations
 SET 
-  token = COALESCE(token, invite_token),
-  member_name = COALESCE(member_name, invitee_name),
-  invite_email = COALESCE(invite_email, invitee_email);
+  token = COALESCE(token, to_jsonb(care_circle_invitations)->>'invite_token'),
+  member_name = COALESCE(member_name, to_jsonb(care_circle_invitations)->>'invitee_name'),
+  invite_email = COALESCE(invite_email, to_jsonb(care_circle_invitations)->>'invitee_email');
 
 -- Backfill existing invitations with member_id
 UPDATE public.care_circle_invitations i
 SET member_id = m.id
 FROM public.care_circle_members m
-WHERE (i.invite_token = m.invite_token OR i.token = m.invite_token)
+WHERE ((to_jsonb(i)->>'invite_token') = m.invite_token OR i.token = m.invite_token)
   AND i.patient_id = m.patient_id 
   AND i.member_id IS NULL;
 

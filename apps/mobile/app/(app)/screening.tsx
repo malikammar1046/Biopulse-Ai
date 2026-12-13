@@ -165,7 +165,7 @@ export default function ScreeningOverviewScreen() {
                   Complete your initial Tier 1 assessment to receive validated AI probability and personalized clinical risk analysis.
                 </Text>
                 <Pressable
-                  onPress={() => router.push(isFemale ? '/female-review' : '/male-review')}
+                  onPress={() => router.push(isFemale ? '/female-basic-info' : '/male-basic-info')}
                   style={[styles.primaryCTA, { backgroundColor: themeAccent, alignSelf: 'stretch', marginHorizontal: 8 }]}
                 >
                   <Text style={styles.primaryCTAText}>Start Screening Assessment</Text>
@@ -294,7 +294,7 @@ export default function ScreeningOverviewScreen() {
 
             {/* Primary CTA Button */}
             <Pressable
-              onPress={() => router.push(screening.tierStatus === 'Not Assessed' ? (isFemale ? '/female-review' : '/male-review') : '/(app)/tier-progress')}
+              onPress={() => router.push(screening.tierStatus === 'Not Assessed' ? (isFemale ? '/female-basic-info' : '/male-basic-info') : '/(app)/tier-progress')}
               style={[styles.primaryCTA, { backgroundColor: themeAccent }]}
             >
               <Text style={styles.primaryCTAText}>
@@ -305,7 +305,7 @@ export default function ScreeningOverviewScreen() {
 
             {screening.tierStatus !== 'Not Assessed' && (
               <Pressable
-                onPress={() => router.push(isFemale ? '/female-review' : '/male-review')}
+                onPress={() => router.push(isFemale ? '/female-basic-info' : '/male-basic-info')}
                 style={[styles.secondaryCTA, { borderColor: themeAccent }]}
               >
                 <Ionicons name="refresh-outline" size={15} color={themeAccent} style={{ marginRight: 6 }} />

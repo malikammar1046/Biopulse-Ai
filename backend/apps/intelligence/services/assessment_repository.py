@@ -404,6 +404,8 @@ class AssessmentRepository:
         user_id: str,
         module: str | None = None,
         auth_token: str | None = None,
+        *,
+        clinical_state: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """
         Retrieves the latest active assessment for the specified patient and module.
@@ -415,9 +417,11 @@ class AssessmentRepository:
 
         def _attach_authoritative(res_dict: dict[str, Any]) -> dict[str, Any]:
             try:
-                st = cls.get_patient_clinical_state(
-                    user_id_str, module=module_name, auth_token=auth_token, perform_backfill=False
-                )
+                st = clinical_state
+                if st is None:
+                    st = cls.get_patient_clinical_state(
+                        user_id_str, module=module_name, auth_token=auth_token, perform_backfill=False
+                    )
                 t2 = st.get("tier_2_inputs") or {}
                 t1 = st.get("tier_1_inputs") or {}
                 level = res_dict.get("assessment_level", "tier_1")
@@ -651,7 +655,10 @@ class AssessmentRepository:
             "tier_3_ultrasound": has_t3,
         }
 
-        previous_active = cls.get_active_assessment(user_id_str, module=module_name, auth_token=auth_token) if make_active else None
+        # Only the predecessor ID is needed for persistence metadata.
+        previous_active = cls.get_active_assessment(
+            user_id_str, module=module_name, auth_token=auth_token, clinical_state={}
+        ) if make_active else None
         replaced_id = None
         if previous_active and isinstance(previous_active, dict):
             raw_pid = previous_active.get("id")
@@ -724,7 +731,9 @@ class AssessmentRepository:
 
         # 1. Authoritative Remote Persistence via save_screening_assessment() RPC
         global _remote_table_available
-        client = get_supabase_client(auth_token)
+        # Model outputs may only be written by the trusted backend. Caller JWTs
+        # remain appropriate for reads, but cannot execute this service-only RPC.
+        client = get_supabase_client()
         remote_persisted = False
         remote_error = None
         if client and _remote_table_available and _is_valid_uuid(user_id_str):

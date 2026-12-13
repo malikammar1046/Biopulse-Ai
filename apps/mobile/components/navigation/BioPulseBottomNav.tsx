@@ -12,6 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { BioPulseColors } from '../../constants/Colors';
 import { useAuth } from '../../features/authentication';
 import { useFemaleOnboarding } from '../../features/onboarding';
+import { useHealthStore } from '../../store';
 
 export type NavTab = 'home' | 'screening' | 'track' | 'guidance' | 'more';
 
@@ -80,8 +81,9 @@ export const BioPulseBottomNav: React.FC<BioPulseBottomNavProps> = ({
 }) => {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { pathway } = useAuth();
+  const { pathway, user } = useAuth();
   const { lastActiveScreeningRoute } = useFemaleOnboarding();
+  const { screening } = useHealthStore();
 
   const isFemale = pathway !== 'male_hypogonadism' && pathway !== 'male';
   const activeColor = isFemale ? BioPulseColors.femaleAccent : BioPulseColors.malePrimary;
@@ -107,12 +109,16 @@ export const BioPulseBottomNav: React.FC<BioPulseBottomNavProps> = ({
           router.push('/(app)');
           break;
         case 'screening':
-          // Pathway-aware screening routing: restores exact unfinished step or start
-          if (isFemale) {
-            const target = (lastActiveScreeningRoute || '/female-symptoms') as any;
+          if (
+            user?.isOnboarded !== false ||
+            (screening.tierStatus && screening.tierStatus !== 'Not Assessed')
+          ) {
+            router.push('/(app)/screening');
+          } else if (isFemale) {
+            const target = (lastActiveScreeningRoute || '/female-basic-info') as any;
             router.push(target);
           } else {
-            router.push('/(app)/screening');
+            router.push('/male-basic-info');
           }
           break;
         case 'track':
@@ -126,7 +132,7 @@ export const BioPulseBottomNav: React.FC<BioPulseBottomNavProps> = ({
           break;
       }
     },
-    [activeTab, beforeNavigate, onTabPress, router, isFemale, lastActiveScreeningRoute]
+    [activeTab, beforeNavigate, onTabPress, router, isFemale, lastActiveScreeningRoute, user?.isOnboarded, screening.tierStatus]
   );
 
   return (

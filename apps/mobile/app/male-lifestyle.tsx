@@ -6,6 +6,7 @@ import {
   StyleSheet,
   ScrollView,
   TextInput,
+  Alert,
   useWindowDimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -46,17 +47,26 @@ export default function MaleLifestyleScreen() {
   const { lifestyle, updateLifestyle, setLastActiveScreeningRoute } = useMaleOnboarding();
 
   // Local state initialized with context or matching reference design
-  const [activity, setActivity] = useState<MaleActivityLevel>(lifestyle.activityLevel || 'lightly_active');
-  const [weightContext, setWeightContext] = useState<MaleWeightContext>(lifestyle.weightContext || 'stable');
-  const [diabetes, setDiabetes] = useState<MaleMetabolicResponse>(lifestyle.diabetes || 'no');
-  const [cholesterol, setCholesterol] = useState<MaleMetabolicResponse>(lifestyle.highCholesterol || 'no');
-  const [bloodPressure, setBloodPressure] = useState<MaleMetabolicResponse>(lifestyle.highBloodPressure || 'no');
-  const [sleepRange, setSleepRange] = useState<MaleSleepRange>(lifestyle.sleepRange || '6_8');
+  const [activity, setActivity] = useState<MaleActivityLevel>(lifestyle.activityLevel || '');
+  const [weightContext, setWeightContext] = useState<MaleWeightContext>(lifestyle.weightContext || '');
+  const [diabetes, setDiabetes] = useState<MaleMetabolicResponse>(lifestyle.diabetes || '');
+  const [cholesterol, setCholesterol] = useState<MaleMetabolicResponse>(lifestyle.highCholesterol || '');
+  const [bloodPressure, setBloodPressure] = useState<MaleMetabolicResponse>(lifestyle.highBloodPressure || '');
+  const [sleepRange, setSleepRange] = useState<MaleSleepRange>(lifestyle.sleepRange || '');
   const [notes, setNotes] = useState<string>(lifestyle.notes || '');
 
   const bottomPad = Math.max(insets.bottom, 20);
 
+  const [validationError, setValidationError] = useState<string | null>(null);
+
   const handleContinue = useCallback(() => {
+    setValidationError(null);
+    if (!activity || !weightContext || !diabetes || !cholesterol || !bloodPressure || !sleepRange) {
+      const msg = 'Please select each lifestyle and metabolic response (or Not sure where applicable) before continuing.';
+      setValidationError(msg);
+      Alert.alert('Complete lifestyle information', msg);
+      return;
+    }
     // Map activityLevel to legacy exerciseFrequency for backend ML model
     let exerciseFrequency: 'none' | '1-2_days' | '3+_days' = '1-2_days';
     if (activity === 'sedentary') exerciseFrequency = 'none';
@@ -464,6 +474,11 @@ export default function MaleLifestyleScreen() {
           </View>
 
           {/* Primary Action Button */}
+          {validationError && (
+            <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 12, padding: 12, marginHorizontal: 16, marginBottom: 12 }}>
+              <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{validationError}</Text>
+            </View>
+          )}
           <View style={styles.ctaWrapper}>
             <BioPulseButton
               title="Continue"

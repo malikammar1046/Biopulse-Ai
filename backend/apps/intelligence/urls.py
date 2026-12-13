@@ -4,6 +4,7 @@ PCOS-ML Intelligence API — URL Routing.
 """
 
 from django.urls import path
+from apps.intelligence.views_adherence import RecommendationAdherenceView
 from apps.intelligence.views import (
     IntelligenceStatusView,
     IntelligenceHealthView,
@@ -30,6 +31,7 @@ from apps.intelligence.views_lifestyle import (
 )
 
 urlpatterns = [
+    path("recommendation-adherence/", RecommendationAdherenceView.as_view(), name="recommendation-adherence"),
     path("status/", IntelligenceStatusView.as_view(), name="intelligence-status"),
     path("health/", IntelligenceHealthView.as_view(), name="intelligence-health"),
     path("clinical-state/", PatientClinicalStateView.as_view(), name="intelligence-clinical-state"),
